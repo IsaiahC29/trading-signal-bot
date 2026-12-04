@@ -3978,16 +3978,23 @@ def detect_entry_setup(candles, technical):
         
         # A continuation requires a pullback first.
         # Confirmation must occur after that pullback.
+        bullish_candle_confirmed = (
+            last_close > last["open"]
+            and (last_close - last["open"]) >= atr * 0.15
+        )
+
+        bullish_structure_confirmed = (
+            (sweep or bos or bullish_choch)
+            and bullish_candle_confirmed
+        )
+
         trigger = (
             pullback
             and (
                 reclaim
-                or sweep
-                or bos
-                or bullish_choch
+                or bullish_structure_confirmed
             )
         )
-
         result["direction"] = "Bullish"
         result["pullback"] = pullback
         result["liquidity_sweep"] = (
@@ -4067,13 +4074,21 @@ def detect_entry_setup(candles, technical):
 
         # A continuation requires a rally/pullback first.
         # Confirmation must occur after that pullback.
+        bearish_candle_confirmed = (
+            last_close < last["open"]
+            and (last["open"] - last_close) >= atr * 0.15
+        )
+
+        bearish_structure_confirmed = (
+            (sweep or bos or bearish_choch)
+            and bearish_candle_confirmed
+        )
+
         trigger = (
             pullback
             and (
                 rejection
-                or sweep
-                or bos
-                or bearish_choch
+                or bearish_structure_confirmed
             )
         )
 
