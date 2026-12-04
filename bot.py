@@ -3075,17 +3075,18 @@ def detect_fair_value_gaps(candles, max_age=100):
 
     return result
 
+
 def detect_smc_structure(candles):
     """
     Objective Smart Money Concepts structure layer.
 
-    Detects both bullish and bearish:
-    - Liquidity sweeps
+    Detects:
+    - Bullish and bearish liquidity sweeps
     - Break of Structure (BOS)
     - Change of Character (CHoCH)
 
-    This is confirmation logic only.
-    It does not replace the existing structure engine.
+    Sweeps require meaningful penetration and rejection.
+    BOS and CHoCH retain their existing structural rules.
     """
 
     result = {
@@ -3096,6 +3097,9 @@ def detect_smc_structure(candles):
         "break_level": None,
         "bias": "Neutral",
         "evidence": [],
+        "sweep_quality": None,
+        "sweep_penetration_pct": None,
+        "sweep_close_position": None,
     }
 
     if len(candles) < 30:
@@ -3120,38 +3124,76 @@ def detect_smc_structure(candles):
 
     last_candle = recent[-1]
 
-    last_high = last_candle["high"]
-    last_low = last_candle["low"]
-    last_close = last_candle["close"]
+    last_high = float(last_candle["high"])
+    last_low = float(last_candle["low"])
+    last_open = float(last_candle["open"])
+    last_close = float(last_candle["close"])
+
+    candle_range = last_high - last_low
+
+    if candle_range <= 0:
+        return result
+
+    # Position of the close within the candle:
+    # 0.0 = candle low
+    # 1.0 = candle high
+    close_position = (
+        last_close - last_low
+    ) / candle_range
+
+    # Minimum penetration beyond the swing level.
+    min_penetration = candle_range * 0.10
 
     # ========================================================
     # LIQUIDITY SWEEP
     # ========================================================
 
-    # Bullish liquidity sweep:
-    # Price trades below a meaningful swing low,
-    # then closes back above that low.
-    if (
+    # Bullish sweep:
+    # Price penetrates below a confirmed swing low,
+    # reclaims that level, and closes strongly upward.
+    bullish_penetration = latest_low - last_low
+
+    bullish_sweep = (
         last_low < latest_low
         and last_close > latest_low
-    ):
+        and bullish_penetration >= min_penetration
+        and close_position >= 0.65
+    )
+
+    # Bearish sweep:
+    # Price penetrates above a confirmed swing high,
+    # falls back below that level, and closes strongly downward.
+    bearish_penetration = last_high - latest_high
+
+    bearish_sweep = (
+        last_high > latest_high
+        and last_close < latest_high
+        and bearish_penetration >= min_penetration
+        and close_position <= 0.35
+    )
+
+    if bullish_sweep:
         result["liquidity_sweep"] = "Bullish"
         result["sweep_level"] = latest_low
         result["bias"] = "Bullish"
+        result["sweep_quality"] = "Strong rejection"
+        result["sweep_penetration_pct"] = (
+            bullish_penetration / candle_range * 100
+        )
+        result["sweep_close_position"] = close_position
         result["evidence"].append(
             "bullish_liquidity_sweep"
         )
 
-    # Bearish liquidity sweep:
-    # Price trades above a meaningful swing high,
-    # then closes back below that high.
-    elif (
-        last_high > latest_high
-        and last_close < latest_high
-    ):
+    elif bearish_sweep:
         result["liquidity_sweep"] = "Bearish"
         result["sweep_level"] = latest_high
         result["bias"] = "Bearish"
+        result["sweep_quality"] = "Strong rejection"
+        result["sweep_penetration_pct"] = (
+            bearish_penetration / candle_range * 100
+        )
+        result["sweep_close_position"] = close_position
         result["evidence"].append(
             "bearish_liquidity_sweep"
         )
@@ -3160,8 +3202,6 @@ def detect_smc_structure(candles):
     # BREAK OF STRUCTURE
     # ========================================================
 
-    # Bullish BOS:
-    # Price closes above the latest confirmed swing high.
     if last_close > latest_high:
         result["bos"] = "Bullish"
         result["break_level"] = latest_high
@@ -3170,8 +3210,6 @@ def detect_smc_structure(candles):
             "bullish_bos"
         )
 
-    # Bearish BOS:
-    # Price closes below the latest confirmed swing low.
     elif last_close < latest_low:
         result["bos"] = "Bearish"
         result["break_level"] = latest_low
@@ -3184,9 +3222,6 @@ def detect_smc_structure(candles):
     # CHANGE OF CHARACTER
     # ========================================================
 
-    # Bullish CHoCH:
-    # Existing structure has been making lower highs/lows,
-    # then price breaks the latest swing high.
     if (
         latest_high < previous_high
         and latest_low < previous_low
@@ -3199,9 +3234,6 @@ def detect_smc_structure(candles):
             "bullish_choch"
         )
 
-    # Bearish CHoCH:
-    # Existing structure has been making higher highs/lows,
-    # then price breaks the latest swing low.
     elif (
         latest_high > previous_high
         and latest_low > previous_low
@@ -3215,6 +3247,7 @@ def detect_smc_structure(candles):
         )
 
     return result
+
 
 def detect_trendline_fvg_experiment(candles, lookback=20):
     """
