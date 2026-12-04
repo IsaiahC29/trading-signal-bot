@@ -3838,7 +3838,39 @@ def detect_entry_setup(candles, technical):
     fvg_data = detect_fair_value_gaps(candles)
 
     current_price = float(candles[-1]["close"])
+    # Confirm a sweep only when the NEXT completed candle
+    # moves beyond the sweep candle with meaningful momentum.
+    previous_smc = (
+        detect_smc_structure(candles[:-1])
+        if len(candles) >= 31
+        else {}
+    )
 
+    previous_candle = candles[-2]
+    last_candle = candles[-1]
+
+    bullish_sweep_followthrough = (
+        previous_smc.get("liquidity_sweep") == "Bullish"
+        and float(last_candle["close"]) > float(previous_candle["high"])
+        and (
+            float(last_candle["close"]) - float(last_candle["open"])
+        ) >= float(atr) * 0.15
+    )
+
+    bearish_sweep_followthrough = (
+        previous_smc.get("liquidity_sweep") == "Bearish"
+        and float(last_candle["close"]) < float(previous_candle["low"])
+        and (
+            float(last_candle["open"]) - float(last_candle["close"])
+        ) >= float(atr) * 0.15
+    )
+
+    result["sweep_followthrough"] = (
+        "Bullish" if bullish_sweep_followthrough
+        else "Bearish" if bearish_sweep_followthrough
+        else None
+    )
+    
     def nearest_active_fvg(zones, direction):
         active = [
             zone for zone in zones
@@ -3911,7 +3943,7 @@ def detect_entry_setup(candles, technical):
         and last["close"] > last["open"]
         and (
             smc.get("bos") == "Bullish"
-            or smc.get("liquidity_sweep") == "Bullish"
+            or bullish_sweep_followthrough
         )
     )
 
@@ -3920,7 +3952,7 @@ def detect_entry_setup(candles, technical):
         and last["close"] < last["open"]
         and (
             smc.get("bos") == "Bearish"
-            or smc.get("liquidity_sweep") == "Bearish"
+            or bearish_sweep_followthrough
         )
     )
 
@@ -3978,10 +4010,7 @@ def detect_entry_setup(candles, technical):
             )
         )
 
-        sweep = (
-            smc.get("liquidity_sweep")
-            == "Bullish"
-        )
+        sweep = bullish_sweep_followthrough
 
         bos = (
             smc.get("bos")
@@ -4077,11 +4106,8 @@ def detect_entry_setup(candles, technical):
             )
         )
 
-        sweep = (
-            smc.get("liquidity_sweep")
-            == "Bearish"
-        )
-
+        sweep = bearish_sweep_followthrough
+        
         bos = (
             smc.get("bos")
             == "Bearish"
