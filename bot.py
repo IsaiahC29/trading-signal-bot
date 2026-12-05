@@ -131,6 +131,24 @@ def init_reporting_db():
                     ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
                 """)
                 cur.execute("""
+                    ALTER TABLE signal_records
+                    ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
+                """)
+                cur.execute("""
+                    UPDATE signal_records
+                    SET tp1_realized_pnl_usd =
+                        COALESCE(position_size_usd, 1000)
+                        * leverage
+                        * 0.5
+                        * CASE
+                            WHEN UPPER(direction) IN ('LONG', 'CALL / LONG')
+                            THEN (tp1_price - entry_price) / entry_price
+                            ELSE (entry_price - tp1_price) / entry_price
+                          END
+                    WHERE highest_target_hit >= 1
+                      AND tp1_realized_pnl_usd IS NULL
+                """)
+                cur.execute("""
                     CREATE TABLE IF NOT EXISTS daily_final_report_log (
                         report_date DATE NOT NULL,
                         audience TEXT NOT NULL
