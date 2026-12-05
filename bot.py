@@ -126,7 +126,10 @@ def init_reporting_db():
                     ALTER TABLE signal_records
                     ADD COLUMN IF NOT EXISTS leverage INTEGER NOT NULL DEFAULT 25
                 """)
-                
+                cur.execute("""
+                    ALTER TABLE signal_records
+                    ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
+                """)
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS daily_final_report_log (
                         report_date DATE NOT NULL,
