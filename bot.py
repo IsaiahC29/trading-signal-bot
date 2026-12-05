@@ -288,12 +288,12 @@ def update_signal_outcome(
                         direction,
                         highest_target_hit,
                         leverage,
-                        position_size_usd
+                        position_size_usd,
+                        tp1_realized_pnl_usd
                     FROM signal_records
                     WHERE id = %s AND status = 'OPEN'
                     FOR UPDATE
                 """, (record_id,))
-
 
                 record = cur.fetchone()
 
@@ -311,6 +311,7 @@ def update_signal_outcome(
                     previous_target,
                     stored_leverage,
                     stored_position_size,
+                    tp1_realized_pnl,
                 ) = record
 
                 leverage = int(stored_leverage or SIMULATED_LEVERAGE)
@@ -358,7 +359,17 @@ def update_signal_outcome(
 
                 if pnl_usd is None:
                     notional_usd = position_size_usd * leverage
-                    pnl_usd = notional_usd * price_change
+
+                    if int(previous_target or 0) >= 1:
+                        remaining_pnl = (
+                            notional_usd * 0.5 * price_change
+                        )
+                        pnl_usd = (
+                            float(tp1_realized_pnl or 0.0)
+                            + remaining_pnl
+                        )
+                    else:
+                        pnl_usd = notional_usd * price_change
 
                 cur.execute("""
                     UPDATE signal_records
