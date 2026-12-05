@@ -7552,7 +7552,44 @@ def monitor_active_trades():
                                 ACTIVE_TRADES[trade_id][f"tp{level}_hit"] = (
                                     level <= highest_target
                                 )
+                # Record 50% of the position's profit at TP1.
+                # The database condition prevents duplicate booking.
+                if highest_target >= 1:
+                    try:
+                        with psycopg.connect(DATABASE_URL) as conn:
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    """
+                                    UPDATE signal_records
+                                    SET tp1_realized_pnl_usd =
+                                        COALESCE(position_size_usd, %s)
+                                        * leverage
+                                        * 0.5
+                                        * CASE
+                                            WHEN UPPER(direction)
+                                                IN ('LONG', 'CALL / LONG')
+                                            THEN
+                                                (tp1_price - entry_price)
+                                                / entry_price
+                                            ELSE
+                                                (entry_price - tp1_price)
+                                                / entry_price
+                                          END
+                                    WHERE id = %s
+                                      AND status = 'OPEN'
+                                      AND highest_target_hit >= 1
+                                      AND tp1_realized_pnl_usd IS NULL
+                                    """,
+                                    (SIMULATED_MARGIN_USD, record_id),
+                                )
 
+                    except Exception as exc:
+                        print(
+                            "TP1 PARTIAL PROFIT SAVE ERROR:",
+                            record_id,
+                            repr(exc),
+                        )
+                        continue
                 # TP3 is the final outcome.
                 if highest_target == 3:
                     saved = update_signal_outcome(
