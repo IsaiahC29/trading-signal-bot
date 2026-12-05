@@ -131,10 +131,6 @@ def init_reporting_db():
                     ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
                 """)
                 cur.execute("""
-                    ALTER TABLE signal_records
-                    ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
-                """)
-                cur.execute("""
                     UPDATE signal_records
                     SET tp1_realized_pnl_usd =
                         COALESCE(position_size_usd, 1000)
