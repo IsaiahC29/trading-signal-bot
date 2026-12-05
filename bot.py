@@ -2758,6 +2758,137 @@ def pivot_points(
     return highs, lows
 
 
+def select_structural_targets(
+    entry_price,
+    direction,
+    timeframe_results,
+    atr,
+):
+    """
+    Select take-profit objectives from confirmed swing levels
+    across multiple timeframes.
+
+    ATR is used only as a fallback when structural levels
+    are unavailable or insufficient.
+    """
+
+    if (
+        not isinstance(entry_price, (int, float))
+        or entry_price <= 0
+        or not isinstance(atr, (int, float))
+        or atr <= 0
+    ):
+        return None
+
+    is_long = direction == "CALL / LONG"
+
+    timeframe_priority = (
+        "15m",
+        "1h",
+        "4h",
+        "1D",
+        "30m",
+        "5m",
+    )
+
+    candidates = []
+
+    for timeframe in timeframe_priority:
+        item = timeframe_results.get(timeframe, {})
+
+        if not item.get("valid"):
+            continue
+
+        levels = (
+            item.get("swing_highs", [])
+            if is_long
+            else item.get("swing_lows", [])
+        )
+
+        for level in levels:
+            try:
+                level = float(level)
+            except (TypeError, ValueError):
+                continue
+
+            if not math.isfinite(level) or level <= 0:
+                continue
+
+            distance = (
+                level - entry_price
+                if is_long
+                else entry_price - level
+            )
+
+            # Ignore levels too close to the entry.
+            if distance < atr * 0.35:
+                continue
+
+            candidates.append({
+                "price": level,
+                "distance": distance,
+                "timeframe": timeframe,
+            })
+
+    # Closest valid structural objectives come first.
+    candidates.sort(key=lambda x: x["distance"])
+
+    selected = []
+
+    # Avoid selecting multiple pivots clustered at nearly
+    # the same price.
+    minimum_spacing = atr * 0.75
+
+    for candidate in candidates:
+        if any(
+            abs(candidate["price"] - chosen["price"])
+            < minimum_spacing
+            for chosen in selected
+        ):
+            continue
+
+        selected.append(candidate)
+
+        if len(selected) == 3:
+            break
+
+    # Use ATR extensions only when the chart does not provide
+    # enough distinct structural objectives.
+    fallback_distance = (
+        selected[-1]["distance"] + atr * 1.5
+        if selected
+        else atr * 1.5
+    )
+
+    while len(selected) < 3:
+        if is_long:
+            target_price = entry_price + fallback_distance
+        else:
+            target_price = entry_price - fallback_distance
+
+        selected.append({
+            "price": target_price,
+            "distance": fallback_distance,
+            "timeframe": "ATR fallback",
+        })
+
+        fallback_distance += atr * 1.5
+
+    targets = [
+        item["price"]
+        for item in selected
+    ]
+
+    return {
+        "target_1": targets[0],
+        "target_2": targets[1],
+        "target_3": targets[2],
+        "sources": [
+            item["timeframe"]
+            for item in selected
+        ],
+    }
+
 def calculate_structure(candles):
     """
     Classify market structure using confirmed swing highs and lows.
@@ -4544,6 +4675,26 @@ def analyze_timeframe(
 
     structure = calculate_structure(candles)
 
+    # Confirmed swing levels for structural target selection.
+    # The newest candle is excluded because it may still be forming.
+    completed_candles = candles[:-1][-100:]
+
+    swing_highs, swing_lows = pivot_points(
+        completed_candles,
+        left=3,
+        right=3,
+    )
+
+    structural_swing_highs = [
+        point[1]
+        for point in swing_highs
+    ]
+
+    structural_swing_lows = [
+        point[1]
+        for point in swing_lows
+    ]
+
     score += structure["score"]
 
     evidence.append(
@@ -4637,13 +4788,17 @@ def analyze_timeframe(
         "volatility": volatility,
         "structure": structure[
             "label"
-        ],
+        
         "support": structure[
             "support"
         ],
         "resistance": structure[
             "resistance"
         ],
+        "swing_highs": structural_swing_highs,
+        "swing_lows": structural_swing_lows,
+        ],
+        
         "evidence": evidence,
     }
 
@@ -6580,169 +6735,43 @@ def build_signal(
         return None
 
 
+
     # ========================================================
-    # RISK LEVELS
+    # STRUCTURAL TAKE-PROFIT TARGETS
     # ========================================================
 
     if direction == "CALL / LONG":
-
-        invalidation = (
-            entry_price
-            - (
-                atr
-                * 1.5
-            )
-        )
-
-        target_1 = (
-            entry_price
-            + (
-                atr
-                * 1.5
-            )
-        )
-
-        target_2 = (
-            entry_price
-            + (
-                atr
-                * 3
-            )
-        )
-
-        target_3 = (
-            entry_price
-            + (
-                atr
-                * 4.5
-            )
-        )
-
+        invalidation = entry_price - (atr * 1.5)
     else:
+        invalidation = entry_price + (atr * 1.5)
 
-        invalidation = (
-            entry_price
-            + (
-                atr
-                * 1.5
-            )
+    target_selection = select_structural_targets(
+        entry_price=entry_price,
+        direction=direction,
+        timeframe_results=timeframe_results,
+        atr=atr,
+    )
+
+    if not target_selection:
+        print(
+            "SIGNAL REJECTED:", coin,
+            "reason=structural_target_selection_failed",
         )
+        return None
 
-        target_1 = (
-            entry_price
-            - (
-                atr
-                * 1.5
-            )
-        )
+    target_1 = target_selection["target_1"]
+    target_2 = target_selection["target_2"]
+    target_3 = target_selection["target_3"]
 
-        target_2 = (
-            entry_price
-            - (
-                atr
-                * 3
-            )
-        )
-
-        target_3 = (
-            entry_price
-            - (
-                atr
-                * 4.5
-            )
-        )
-
-    return {
-        "coin":
-            coin,
-
-        "direction":
-            direction,
-
-        "score":
-            round(
-                score,
-                2,
-            ),
-
-        "analysis_strength":
-            round(
-                confidence,
-                1,
-            ),
-
-        "agreement":
-            round(
-                agreement * 100,
-                1,
-            ),
-
-
-        "quality": (
-            "HIGH-CONFLUENCE"
-            if confidence >= 75 and agreement >= 0.80
-            else "CONFLUENCE"
-            if confidence >= 60 and agreement >= 0.65
-            else "DEVELOPING"
-        ),
-
-        "entry":
-            entry_price,
-
-        "entry_timeframe":
-            entry_timeframe,
-
-        "entry_type":
-            entry_segments.get(
-                "setup",
-                "ENTRY",
-            ),
-
-        "entry_trigger":
-            entry_segments.get(
-                "entry",
-                "TRIGGER",
-            ),
-
-        "entry_reason":
-            entry_segments.get(
-                "entry_reason"
-            ),
-
-        "context":
-            entry_segments.get(
-                "context"
-            ),
-
-        "setup":
-            entry_segments.get(
-                "setup"
-            ),
-
-        "invalidation":
-            invalidation,
-
-        "target_1":
-            target_1,
-
-        "target_2":
-            target_2,
-
-        "target_3":
-            target_3,
-
-        "derivatives_bias":
-            derivatives_bias,
-
-        "btc_regime":
-            btc_regime,
-
-        "created_at":
-            datetime.now(
-                timezone.utc
-            ).isoformat(),
-    }
-
+    print(
+        "STRUCTURAL TARGETS:",
+        coin,
+        "direction=", direction,
+        "TP1=", target_1,
+        "TP2=", target_2,
+        "TP3=", target_3,
+        "sources=", target_selection["sources"],
+    )
 
 # ============================================================
 # MARKET SCAN
