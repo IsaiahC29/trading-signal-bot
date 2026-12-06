@@ -7529,6 +7529,34 @@ def validate_signal_entry_price(analysis, audience):
     signal["target_2"] = new_tp2
     signal["target_3"] = new_tp3
 
+    final_risk_distance = abs(new_entry - new_stop)
+    final_reward_distance = abs(new_tp1 - new_entry)
+
+    if final_risk_distance <= 0:
+        print(
+            "SIGNAL PRICE CHECK REJECTED:",
+            coin,
+            "invalid final risk distance",
+        )
+        return False
+
+    final_reward_risk_1 = (
+        final_reward_distance / final_risk_distance
+    )
+
+    if (
+        not math.isfinite(final_reward_risk_1)
+        or final_reward_risk_1 <= 0
+    ):
+        print(
+            "SIGNAL PRICE CHECK REJECTED:",
+            coin,
+            "invalid final reward-to-risk ratio",
+        )
+        return False
+
+    signal["risk_distance"] = final_risk_distance
+    signal["reward_risk_1"] = final_reward_risk_1
 
     print(
         "SIGNAL PRICE CHECK PASSED:",
