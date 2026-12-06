@@ -6635,7 +6635,7 @@ def build_entry_segments(timeframe_results):
         ),
         "strategy_score": selected["strategy_score"],
         "qualified_reversal": selected["qualified_reversal"],
-        "strategy_conflict": selected["strategy_conflict"],,
+        "strategy_conflict": selected["strategy_conflict"],
     })
 
     print(
