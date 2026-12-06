@@ -6501,26 +6501,24 @@ def build_entry_segments(timeframe_results):
             )
             continue
 
-        # If the strategy candidate also qualifies but disagrees,
-        # reject rather than guessing the direction.
-        if (
+        # The confirmed 5M/15M trigger controls entry direction.
+        # A conflicting strategy candidate is a warning, not
+        # an automatic veto of an otherwise valid entry.
+        strategy_conflict = (
             strategy_usable
             and trigger_direction != strategy_direction
-        ):
+        )
+
+        direction = trigger_direction
+
+        if strategy_conflict:
             print(
-                "ENTRY TIMEFRAME REJECTED:",
+                "ENTRY STRATEGY CONFLICT:",
                 timeframe,
-                "reason=trigger_candidate_conflict",
                 "trigger_direction=", trigger_direction,
                 "strategy_direction=", strategy_direction,
+                "decision=keep_trigger_reduce_rank",
             )
-            continue
-
-        direction = (
-            trigger_direction
-            if trigger_usable
-            else strategy_direction
-        )
 
         price = item.get("price")
         atr = item.get("atr")
@@ -6564,8 +6562,12 @@ def build_entry_segments(timeframe_results):
         # Rank candidates by evidence strength. A confirmed trigger
         # gets a modest preference, not an automatic victory.
         rank = strategy_score if strategy_usable else 0
+
         if trigger_usable:
             rank += 10
+
+        if strategy_conflict:
+            rank -= 15
 
         # Prefer 5M only when candidates otherwise tie.
         timeframe_tiebreak = 1 if timeframe == "5m" else 0
@@ -6582,6 +6584,7 @@ def build_entry_segments(timeframe_results):
                 strategy_score if strategy_usable else 0
             ),
             "qualified_reversal": qualified_reversal,
+            "strategy_conflict": strategy_conflict,
         })
 
     if not candidates:
@@ -6632,6 +6635,7 @@ def build_entry_segments(timeframe_results):
         ),
         "strategy_score": selected["strategy_score"],
         "qualified_reversal": selected["qualified_reversal"],
+        #"strategy_conflict": selected["strategy_conflict"],
     })
 
     print(
@@ -6852,11 +6856,15 @@ def build_signal(
         "qualified_reversal": bool(
             entry_segments.get("qualified_reversal")
         ),
+        "strategy_conflict": bool(
+            entry_segments.get("strategy_conflict", False)
+        ),
         "target_sources": target_selection.get("sources", []),
         "risk_distance": float(risk_distance),
         "reward_risk_1": (
             abs(target_1 - entry_price) / risk_distance
         ),
+
     }
 
 # ============================================================
