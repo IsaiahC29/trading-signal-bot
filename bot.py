@@ -4211,11 +4211,21 @@ def detect_entry_setup(candles, technical):
             and bullish_candle_confirmed
         )
 
+        # Continuation can qualify through:
+        # 1. A reclaim after the pullback
+        # 2. Confirmed bullish structure with a strong candle
+        # 3. An FVG retest followed by a strong bullish candle
+        bullish_fvg_confirmation = (
+            fvg_retest
+            and bullish_candle_confirmed
+        )
+
         trigger = (
             pullback
             and (
                 reclaim
                 or bullish_structure_confirmed
+                or bullish_fvg_confirmation
             )
         )
         result["direction"] = "Bullish"
@@ -4304,11 +4314,21 @@ def detect_entry_setup(candles, technical):
             and bearish_candle_confirmed
         )
 
+        # Continuation can qualify through:
+        # 1. Rejection after the rally
+        # 2. Confirmed bearish structure with a strong candle
+        # 3. An FVG retest followed by a strong bearish candle
+        bearish_fvg_confirmation = (
+            fvg_retest
+            and bearish_candle_confirmed
+        )
+
         trigger = (
             pullback
             and (
                 rejection
                 or bearish_structure_confirmed
+                or bearish_fvg_confirmation
             )
         )
 
