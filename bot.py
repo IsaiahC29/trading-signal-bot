@@ -2903,8 +2903,9 @@ def calculate_structure(candles):
             "resistance": None,
         }
 
-    # Exclude the newest candle because it may still be forming.
-    completed = candles[:-1][-100:]
+    # Candle validation already removes unfinished candles.
+    # Use the newest confirmed candle in structure analysis.
+    completed = candles[-100:]
 
     highs, lows = pivot_points(
         completed,
@@ -3000,8 +3001,8 @@ def detect_fibonacci_levels(candles, lookback=100):
     if len(candles) < 20:
         return result
 
-    # Exclude the newest candle because it may still be forming.
-    completed = candles[:-1][-lookback:]
+    # Candle validation already removes unfinished candles.
+    completed = candles[-lookback:]
 
     if len(completed) < 20:
         return result
@@ -3137,8 +3138,8 @@ def detect_fair_value_gaps(candles, max_age=100):
     if len(candles) < 3:
         return result
 
-    # Exclude the newest candle because it may still be forming.
-    completed = candles[:-1]
+    # Candle validation already removes unfinished candles.
+    completed = candles
     if len(completed) < 3:
         return result
 
@@ -3508,7 +3509,8 @@ def evaluate_strategy_combinations(candles, technical):
         return result
 
     try:
-        completed = candles[:-1]
+        # Strategy analysis receives validated, completed candles.
+        completed = candles
         current_price = float(candles[-1]["close"])
         atr = float(technical.get("atr") or 0)
 
