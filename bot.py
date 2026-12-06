@@ -6758,10 +6758,62 @@ def build_signal(
     # STRUCTURAL TAKE-PROFIT TARGETS
     # ========================================================
 
+    # ========================================================
+    # STRUCTURAL STOP-LOSS WITH ATR FALLBACK
+    # ========================================================
+
+    stop_source = "ATR fallback"
+
     if direction == "CALL / LONG":
-        invalidation = entry_price - (atr * 1.5)
+        structural_stops = [
+            float(level)
+            for level in anchor.get("swing_lows", [])
+            if isinstance(level, (int, float))
+            and math.isfinite(float(level))
+            and 0 < float(level) < entry_price
+        ]
+
+        if structural_stops:
+            candidate_stop = max(structural_stops) - (atr * 0.2)
+            candidate_risk = entry_price - candidate_stop
+
+            if atr * 0.75 <= candidate_risk <= atr * 3.0:
+                invalidation = candidate_stop
+                stop_source = "Structural swing low"
+            else:
+                invalidation = entry_price - (atr * 1.5)
+        else:
+            invalidation = entry_price - (atr * 1.5)
+
     else:
-        invalidation = entry_price + (atr * 1.5)
+        structural_stops = [
+            float(level)
+            for level in anchor.get("swing_highs", [])
+            if isinstance(level, (int, float))
+            and math.isfinite(float(level))
+            and float(level) > entry_price
+        ]
+
+        if structural_stops:
+            candidate_stop = min(structural_stops) + (atr * 0.2)
+            candidate_risk = candidate_stop - entry_price
+
+            if atr * 0.75 <= candidate_risk <= atr * 3.0:
+                invalidation = candidate_stop
+                stop_source = "Structural swing high"
+            else:
+                invalidation = entry_price + (atr * 1.5)
+        else:
+            invalidation = entry_price + (atr * 1.5)
+
+    print(
+        "STOP LOSS SELECTED:",
+        coin,
+        "source=", stop_source,
+        "entry=", entry_price,
+        "stop=", invalidation,
+        "risk_distance=", abs(entry_price - invalidation),
+    )
 
     target_selection = select_structural_targets(
         entry_price=entry_price,
@@ -6833,6 +6885,7 @@ def build_signal(
         "direction": direction,
         "entry": float(entry_price),
         "invalidation": float(invalidation),
+        "stop_source": stop_source,
         "target_1": float(target_1),
         "target_2": float(target_2),
         "target_3": float(target_3),
