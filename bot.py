@@ -4770,6 +4770,7 @@ def analyze_timeframe(
 
         volatility = "Low"
 
+    
     return {
         "valid": True,
         "direction": direction,
@@ -4786,22 +4787,13 @@ def analyze_timeframe(
         "atr": atr,
         "atr_percent": atr_percent,
         "volatility": volatility,
-        "structure": structure[
-            "label"
-        
-        "support": structure[
-            "support"
-        ],
-        "resistance": structure[
-            "resistance"
-        ],
+        "structure": structure["label"],
+        "support": structure["support"],
+        "resistance": structure["resistance"],
         "swing_highs": structural_swing_highs,
         "swing_lows": structural_swing_lows,
-        ],
-        
         "evidence": evidence,
     }
-
 
 # ============================================================
 # COINGLASS
@@ -6773,6 +6765,78 @@ def build_signal(
         "sources=", target_selection["sources"],
     )
 
+    risk_distance = abs(entry_price - invalidation)
+
+    if direction == "CALL / LONG":
+        valid_levels = (
+            invalidation < entry_price
+            < target_1 < target_2 < target_3
+        )
+    else:
+        valid_levels = (
+            invalidation > entry_price
+            > target_1 > target_2 > target_3
+        )
+
+    values = (
+        entry_price,
+        invalidation,
+        target_1,
+        target_2,
+        target_3,
+    )
+
+    if (
+        not valid_levels
+        or risk_distance <= 0
+        or not all(
+            math.isfinite(float(value)) and float(value) > 0
+            for value in values
+        )
+    ):
+        print(
+            "SIGNAL REJECTED:",
+            coin,
+            "reason=invalid_trade_plan_levels",
+            "values=", values,
+        )
+        return None
+
+    return {
+        "coin": coin,
+        "direction": direction,
+        "entry": float(entry_price),
+        "invalidation": float(invalidation),
+        "target_1": float(target_1),
+        "target_2": float(target_2),
+        "target_3": float(target_3),
+        "analysis_strength": float(confidence),
+        "confidence": float(confidence),
+        "score": float(score),
+        "agreement": float(agreement),
+        "valid_count": int(valid_count),
+        "total_count": int(total_count),
+        "structure": structure,
+        "volatility": volatility,
+        "conflicts": list(conflicts or []),
+        "derivatives_bias": derivatives_bias,
+        "btc_regime": btc_regime,
+        "entry_timeframe": entry_timeframe,
+        "entry_setup": entry_segments.get("setup"),
+        "entry_reason": entry_segments.get("entry_reason"),
+        "entry_context": entry_segments.get("context"),
+        "strategy_direction": entry_segments.get("strategy_direction"),
+        "strategy_score": entry_segments.get("strategy_score", 0),
+        "qualified_reversal": bool(
+            entry_segments.get("qualified_reversal")
+        ),
+        "target_sources": target_selection.get("sources", []),
+        "risk_distance": float(risk_distance),
+        "reward_risk_1": (
+            abs(target_1 - entry_price) / risk_distance
+        ),
+    }
+
 # ============================================================
 # MARKET SCAN
 # ============================================================
@@ -7286,9 +7350,11 @@ def validate_signal_entry_price(analysis, audience):
         )
         return False
 
-    # Rebase the complete trade plan to the verified live price.
-    # Preserve the original stop distance and 1R / 2R / 3R targets.
+
+    # Shift every structural level by the same live-price delta.
+    # Preserve the original stop distance and target spacing.
     risk_distance = abs(entry - stop)
+    delta = live_price - entry
 
     if risk_distance <= 0 or live_price <= 0:
         print(
@@ -7298,24 +7364,58 @@ def validate_signal_entry_price(analysis, audience):
         )
         return False
 
-    if is_long:
-        new_entry = live_price
-        new_stop = new_entry - risk_distance
-        new_tp1 = new_entry + risk_distance
-        new_tp2 = new_entry + (risk_distance * 2)
-        new_tp3 = new_entry + (risk_distance * 3)
-    else:
-        new_entry = live_price
-        new_stop = new_entry + risk_distance
-        new_tp1 = new_entry - risk_distance
-        new_tp2 = new_entry - (risk_distance * 2)
-        new_tp3 = new_entry - (risk_distance * 3)
+    try:
+        tp2 = float(signal["target_2"])
+        tp3 = float(signal["target_3"])
+    except (KeyError, TypeError, ValueError):
+        print(
+            "SIGNAL PRICE CHECK REJECTED:",
+            coin,
+            "missing TP2 or TP3",
+        )
+        return False
 
-    if min(new_entry, new_stop, new_tp1, new_tp2, new_tp3) <= 0:
+    new_entry = live_price
+    new_stop = stop + delta
+    new_tp1 = tp1 + delta
+    new_tp2 = tp2 + delta
+    new_tp3 = tp3 + delta
+
+    levels = (
+        new_entry,
+        new_stop,
+        new_tp1,
+        new_tp2,
+        new_tp3,
+    )
+
+    if not all(
+        math.isfinite(value) and value > 0
+        for value in levels
+    ):
         print(
             "SIGNAL PRICE CHECK REJECTED:",
             coin,
             "rebased levels are invalid",
+        )
+        return False
+
+    if is_long:
+        valid_order = (
+            new_stop < new_entry
+            < new_tp1 < new_tp2 < new_tp3
+        )
+    else:
+        valid_order = (
+            new_stop > new_entry
+            > new_tp1 > new_tp2 > new_tp3
+        )
+
+    if not valid_order:
+        print(
+            "SIGNAL PRICE CHECK REJECTED:",
+            coin,
+            "rebased structural levels are out of order",
         )
         return False
 
@@ -7324,6 +7424,7 @@ def validate_signal_entry_price(analysis, audience):
     signal["target_1"] = new_tp1
     signal["target_2"] = new_tp2
     signal["target_3"] = new_tp3
+
 
     print(
         "SIGNAL PRICE CHECK PASSED:",
@@ -8031,6 +8132,12 @@ def run_signal_engine():
 
         for analysis in signals:
 
+            audience_analysis = dict(analysis)
+            if isinstance(analysis.get("signal"), dict):
+                audience_analysis["signal"] = dict(
+                    analysis["signal"]
+                )
+
             if free_sent >= (
                 MAX_FREE_SIGNALS_PER_DAY
             ):
@@ -8054,12 +8161,12 @@ def run_signal_engine():
 
                 break
                 
-            if not validate_signal_entry_price(analysis, "free"):
+            if not validate_signal_entry_price(audience_analysis, "free"):
                 continue
                 
             message = (
                 build_signal_message(
-                    analysis,
+                    audience_analysis,
                     "free",
                 )
             )
@@ -8081,7 +8188,7 @@ def run_signal_engine():
                     coin,
                     "free",
                 )
-                signal = analysis["signal"]
+                signal = audience_analysis["signal"]
 
                 record_id = save_signal_record(
                     "free",
@@ -8097,7 +8204,7 @@ def run_signal_engine():
                 free_sent += 1
 
                 register_active_trade(
-                    analysis,
+                    audience_analysis,
                     record_id,
                     "free",
                 )
@@ -8122,6 +8229,12 @@ def run_signal_engine():
 
         for analysis in signals:
 
+            audience_analysis = dict(analysis)
+            if isinstance(analysis.get("signal"), dict):
+                audience_analysis["signal"] = dict(
+                    analysis["signal"]
+                )
+
             if vip_sent >= (
                 MAX_VIP_SIGNALS_PER_DAY
             ):
@@ -8145,12 +8258,12 @@ def run_signal_engine():
 
                 break
                 
-            if not validate_signal_entry_price(analysis, "vip"):
+            if not validate_signal_entry_price(audience_analysis, "vip"):
                 continue
                 
             message = (
                 build_signal_message(
-                    analysis,
+                    audience_analysis,
                     "vip",
                 )
             )
@@ -8171,7 +8284,7 @@ def run_signal_engine():
                     coin,
                     "vip",
                 )
-                signal = analysis["signal"]
+                signal = audience_analysis["signal"]
 
                 
                 record_id = save_signal_record(
@@ -8186,7 +8299,7 @@ def run_signal_engine():
                 )
 
                 register_active_trade(
-                    analysis,
+                    audience_analysis,
                     record_id,
                     "vip",
                 )
