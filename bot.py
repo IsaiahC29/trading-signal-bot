@@ -6880,6 +6880,29 @@ def build_signal(
         )
         return None
 
+    reward_distance = abs(target_1 - entry_price)
+    reward_risk_1 = reward_distance / risk_distance
+
+    if (
+        not math.isfinite(reward_risk_1)
+        or reward_risk_1 <= 0
+    ):
+        print(
+            "SIGNAL REJECTED:",
+            coin,
+            "reason=invalid_reward_risk_ratio",
+            "reward_risk_1=", reward_risk_1,
+        )
+        return None
+
+    print(
+        "REWARD-TO-RISK VALIDATED:",
+        coin,
+        "TP1_RR=", round(reward_risk_1, 2),
+        "risk_distance=", risk_distance,
+        "reward_distance=", reward_distance,
+    )
+
     return {
         "coin": coin,
         "direction": direction,
@@ -6914,9 +6937,7 @@ def build_signal(
         ),
         "target_sources": target_selection.get("sources", []),
         "risk_distance": float(risk_distance),
-        "reward_risk_1": (
-            abs(target_1 - entry_price) / risk_distance
-        ),
+        "reward_risk_1": float(reward_risk_1),
 
     }
 
