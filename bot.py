@@ -7713,13 +7713,11 @@ def monitor_active_trades():
                     trade.get("highest_target_hit", 0)
                 )
 
-                # Stop active before this candle began.
-                if previous_target == 0:
-                    effective_stop = trade["stop"]
-                elif previous_target == 1:
-                    effective_stop = trade["entry"]
-                else:
-                    effective_stop = trade["tp1"]
+
+                # Keep the original stop active after TP1 and TP2.
+                # Previously secured TP1 profit remains recorded separately.
+                effective_stop = trade["stop"]
+
 
                 
                 if direction == "LONG":
