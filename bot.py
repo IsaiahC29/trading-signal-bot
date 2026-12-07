@@ -7894,15 +7894,6 @@ def monitor_active_trades():
                             + f"<b>Modeled exit:</b> {format_price(final_exit)}\n"
                             + "<i>Trade monitoring closed.</i>"
                         )
-                    else:
-                        final_status = "SL"
-                        final_exit = effective_stop
-                        message = (
-                            "<b>🛑 STOP LOSS HIT</b>\n\n"
-                            + prefix
-                            + f"<b>Modeled exit:</b> {format_price(final_exit)}\n"
-                            + "<i>Trade monitoring closed.</i>"
-                        )
 
 
                     saved = update_signal_outcome(
