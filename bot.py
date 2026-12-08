@@ -7301,6 +7301,7 @@ def register_active_trade(analysis, record_id, audience):
         "free_chat_id": chat_id if audience == "free" else None,
         "vip_chat_id": chat_id if audience == "vip" else None,
         "created_at": time.time(),
+        "signal_sent_at_ms": int(time.time() * 1000), see
     }
 
     with ACTIVE_TRADES_LOCK:
@@ -7657,6 +7658,7 @@ def restore_active_trades_from_db():
                     chat_id if audience == "vip" else None
                 ),
                 "created_at": time.time(),
+                "signal_sent_at_ms": int(sent_at.timestamp() * 1000),
             }
 
             with ACTIVE_TRADES_LOCK:
@@ -7693,8 +7695,15 @@ def monitor_active_trades():
                 candle = get_monitor_price(coin)
                 if candle is None:
                     continue
+                candle_timestamp = int(candle["timestamp"])
 
-                candle_timestamp = candle["timestamp"]
+                signal_sent_at_ms = trade.get("signal_sent_at_ms")
+
+                if (
+                    signal_sent_at_ms is not None
+                    and candle_timestamp < signal_sent_at_ms
+                ):
+                    continue
 
                 if trade.get("last_processed_candle") == candle_timestamp:
                     continue
