@@ -7301,7 +7301,7 @@ def register_active_trade(analysis, record_id, audience):
         "free_chat_id": chat_id if audience == "free" else None,
         "vip_chat_id": chat_id if audience == "vip" else None,
         "created_at": time.time(),
-        "signal_sent_at_ms": int(time.time() * 1000), see
+        "signal_sent_at_ms": int(time.time() * 1000),
     }
 
     with ACTIVE_TRADES_LOCK:
