@@ -686,6 +686,7 @@ def send_daily_report(audience, report_date=None):
             "",
         ]
 
+        
         for coin, direction, status, pnl, highest_target, leverage in rows:
             coin_text = html.escape(str(coin))
             direction_text = html.escape(str(direction))
@@ -730,7 +731,18 @@ def send_daily_report(audience, report_date=None):
             else:
                 status_text = str(status)
 
-          report_lines.extend([
+            report_lines.extend([
+                f"{result_icon} <b>{coin_text}</b> — {direction_text}",
+                f"Outcome: <b>{html.escape(status_text)}</b>",
+                f"Leverage: {leverage}x",
+                (
+                    f"Simulated P/L: "
+                    f"<b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>"
+                ),
+                "",
+            ])
+
+        report_lines.extend([
             "━━━━━━━━━━━━━━━━━━",
             f"Signals sent: <b>{len(rows)}</b>",
             f"Completed: <b>{len(completed)}</b>",
@@ -745,6 +757,7 @@ def send_daily_report(audience, report_date=None):
             ),
             "",
         ])
+
 
         # Split the report before Telegram's message-length limit.
         chunks = []
@@ -10365,6 +10378,7 @@ def send_final_daily_report(audience, report_date):
             "",
         ]
 
+        
         for coin, direction, status, pnl, highest_target, leverage in completed:
             pnl = float(pnl)
             highest_target = int(highest_target or 0)
@@ -10394,6 +10408,24 @@ def send_final_daily_report(audience, report_date):
                 if highest_target else ""
             )
 
+            lines.extend([
+                f"{icon} <b>{html.escape(str(coin))}</b> — "
+                f"{html.escape(str(direction))}",
+                f"Outcome: {html.escape(status_text)}{target_note}",
+                f"Leverage: {int(leverage or 25)}x",
+                f"Simulated P/L: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
+                "",
+            ])
+
+        for coin, direction, status, pnl, highest_target, leverage in unresolved:
+            lines.extend([
+                f"⚠️ <b>{html.escape(str(coin))}</b> — "
+                f"{html.escape(str(direction))}",
+                "Outcome: <b>UNRESOLVED — verified result unavailable</b>",
+                "Simulated P/L: Not calculated; excluded from totals",
+                "",
+            ])
+
         lines.extend([
             "━━━━━━━━━━━━━━━━━━",
             f"Signals sent: <b>{len(rows)}</b>",
@@ -10405,6 +10437,7 @@ def send_final_daily_report(audience, report_date):
             f"Win rate: <b>{win_rate:.1f}%</b>",
             f"Net simulated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
         ])
+
 
         for coin, direction, status, pnl, highest_target, leverage in unresolved:
             lines.extend([
