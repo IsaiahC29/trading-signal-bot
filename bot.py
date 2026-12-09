@@ -1,4 +1,4 @@
-import os
+jim import os
 import html
 import time
 import math
@@ -664,13 +664,15 @@ def send_daily_report(audience, report_date=None):
             if row[2] == "OPEN" or row[3] is None
         ]
 
-        wins = sum(1 for row in completed if float(row[3]) > 0)
-        losses = sum(1 for row in completed if float(row[3]) < 0)
-        net_pnl = sum(float(row[3]) for row in completed)
-        win_rate = (
-            wins / len(completed) * 100
-            if completed else 0.0
+        wins = sum(1 for row in completed if int(row[4] or 0) >= 1)
+        losses = sum(
+            1 for row in completed
+            if str(row[2]) == "SL" and int(row[4] or 0) == 0
         )
+        neutral = len(completed) - wins - losses
+        net_pnl = sum(float(row[3]) for row in completed)
+        decided = wins + losses
+        win_rate = wins / decided * 100 if decided else 0.0
 
         title = (
             "FREE DAILY RESULTS"
@@ -709,37 +711,33 @@ def send_daily_report(audience, report_date=None):
 
             pnl = float(pnl)
             result_icon = (
-                "🟢" if pnl > 0
-                else "🔴" if pnl < 0
+                "🟢" if highest_target >= 1
+                else "🔴" if status == "SL"
                 else "⚪"
             )
 
-            status_text = {
-                 "TP1": "TP1 HIT",
-                 "TP2": "TP2 HIT",
-                 "TP3": "TP3 HIT",
-                 "SL": "STOP LOSS",
-                 "MIDNIGHT": "MIDNIGHT MARKET CLOSE",
-             }.get(str(status), str(status))
+            if highest_target >= 1 and status == "SL":
+                status_text = (
+                    f"WIN — TP{highest_target} HIT, "
+                    "THEN STOPPED"
+                )
+            elif highest_target >= 1:
+                status_text = f"WIN — TP{highest_target} HIT"
+            elif status == "SL":
+                status_text = "LOSS — STOP BEFORE TP1"
+            elif status == "MIDNIGHT":
+                status_text = "TIME EXIT — NO TARGET HIT"
+            else:
+                status_text = str(status)
 
-            report_lines.extend([
-                f"{result_icon} <b>{coin_text}</b> — {direction_text}",
-                f"Outcome: <b>{html.escape(status_text)}</b>",
-                f"Leverage: {leverage}x",
-                (
-                    f"Simulated P/L: "
-                    f"<b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>"
-                ),
-                "",
-            ])
-
-        report_lines.extend([
+          report_lines.extend([
             "━━━━━━━━━━━━━━━━━━",
             f"Signals sent: <b>{len(rows)}</b>",
             f"Completed: <b>{len(completed)}</b>",
             f"Pending: <b>{len(pending)}</b>",
             f"Wins: <b>{wins}</b>",
             f"Losses: <b>{losses}</b>",
+            f"Neutral/time exits: <b>{neutral}</b>",
             f"Win rate: <b>{win_rate:.1f}%</b>",
             (
                 f"Net daily simulated P/L: "
@@ -10350,10 +10348,15 @@ def send_final_daily_report(audience, report_date):
             if row[2] == "OPEN" or row[3] is None
         ]
         
-        wins = sum(1 for row in completed if float(row[3]) > 0)
-        losses = sum(1 for row in completed if float(row[3]) < 0)
+        wins = sum(1 for row in completed if int(row[4] or 0) >= 1)
+        losses = sum(
+            1 for row in completed
+            if str(row[2]) == "SL" and int(row[4] or 0) == 0
+        )
+        neutral = len(completed) - wins - losses
         net_pnl = sum(float(row[3]) for row in completed)
-        win_rate = wins / len(completed) * 100 if completed else 0.0
+        decided = wins + losses
+        win_rate = wins / decided * 100 if decided else 0.0
 
         title = "FREE" if audience == "free" else "VIP"
         lines = [
@@ -10364,28 +10367,44 @@ def send_final_daily_report(audience, report_date):
 
         for coin, direction, status, pnl, highest_target, leverage in completed:
             pnl = float(pnl)
-            icon = "🟢" if pnl > 0 else "🔴" if pnl < 0 else "⚪"
-            status_text = {
-                "TP1": "TP1 HIT",
-                "TP2": "TP2 HIT",
-                "TP3": "TP3 HIT",
-                "SL": "STOP LOSS",
-                "MIDNIGHT": "MIDNIGHT MARKET CLOSE",
-            }.get(str(status), str(status))
+            highest_target = int(highest_target or 0)
+
+            icon = (
+                "🟢" if highest_target >= 1
+                else "🔴" if status == "SL"
+                else "⚪"
+            )
+
+            if highest_target >= 1 and status == "SL":
+                status_text = (
+                    f"WIN — TP{highest_target} HIT, "
+                    "THEN STOPPED"
+                )
+            elif highest_target >= 1:
+                status_text = f"WIN — TP{highest_target} HIT"
+            elif status == "SL":
+                status_text = "LOSS — STOP BEFORE TP1"
+            elif status == "MIDNIGHT":
+                status_text = "TIME EXIT — NO TARGET HIT"
+            else:
+                status_text = str(status)
 
             target_note = (
                 f" | Highest target: TP{highest_target}"
                 if highest_target else ""
             )
 
-            lines.extend([
-                f"{icon} <b>{html.escape(str(coin))}</b> — "
-                f"{html.escape(str(direction))}",
-                f"Outcome: {html.escape(status_text)}{target_note}",
-                f"Leverage: {int(leverage or 25)}x",
-                f"Simulated P/L: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
-                "",
-            ])
+           lines.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            f"Signals sent: <b>{len(rows)}</b>",
+            f"Resolved: <b>{len(completed)}</b>",
+            f"Unresolved: <b>{len(unresolved)}</b>",
+            f"Wins: <b>{wins}</b>",
+            f"Losses: <b>{losses}</b>",
+            f"Neutral/time exits: <b>{neutral}</b>",
+            f"Win rate: <b>{win_rate:.1f}%</b>",
+            f"Net simulated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
+        ])
 
         for coin, direction, status, pnl, highest_target, leverage in unresolved:
             lines.extend([
