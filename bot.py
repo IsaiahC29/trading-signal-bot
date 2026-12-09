@@ -10394,7 +10394,7 @@ def send_final_daily_report(audience, report_date):
                 if highest_target else ""
             )
 
-           lines.extend([
+        lines.extend([
             "━━━━━━━━━━━━━━━━━━",
             f"Signals sent: <b>{len(rows)}</b>",
             f"Resolved: <b>{len(completed)}</b>",
