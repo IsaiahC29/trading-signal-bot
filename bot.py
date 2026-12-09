@@ -1,4 +1,4 @@
-jim import os
+import os
 import html
 import time
 import math
@@ -10438,28 +10438,6 @@ def send_final_daily_report(audience, report_date):
             f"Net simulated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
         ])
 
-
-        for coin, direction, status, pnl, highest_target, leverage in unresolved:
-            lines.extend([
-                f"⚠️ <b>{html.escape(str(coin))}</b> — "
-                f"{html.escape(str(direction))}",
-                "Outcome: <b>UNRESOLVED — verified result unavailable</b>",
-                "Simulated P/L: Not calculated; excluded from totals",
-                "",
-            ])
-
-        
-        lines.extend([
-            "━━━━━━━━━━━━━━━━━━",
-            f"Signals sent: <b>{len(rows)}</b>",
-            f"Resolved: <b>{len(completed)}</b>",
-            f"Unresolved: <b>{len(unresolved)}</b>",
-            f"Wins: <b>{wins}</b>",
-            f"Losses: <b>{losses}</b>",
-            f"Win rate: <b>{win_rate:.1f}%</b>",
-            f"Net simulated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
-        ])
-
         # Split long final reports into Telegram-safe messages.
         max_message_length = 3500
         messages = []
@@ -10724,8 +10702,6 @@ if __name__ == "__main__":
     )
 
     setup_telegram_webhook()
-
-
 
     app.run(
         host="0.0.0.0",
