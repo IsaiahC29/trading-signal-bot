@@ -296,6 +296,7 @@ def update_signal_outcome(
         with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
             with conn.cursor() as cur:
 
+
                 cur.execute("""
                     SELECT
                         entry_price,
@@ -303,7 +304,9 @@ def update_signal_outcome(
                         highest_target_hit,
                         leverage,
                         position_size_usd,
-                        tp1_realized_pnl_usd
+                        tp1_price,
+                        tp2_price,
+                        tp3_price
                     FROM signal_records
                     WHERE id = %s AND status = 'OPEN'
                     FOR UPDATE
@@ -318,14 +321,15 @@ def update_signal_outcome(
                     )
                     return False
 
-                
                 (
                     entry_price,
                     direction,
                     previous_target,
                     stored_leverage,
                     stored_position_size,
-                    tp1_realized_pnl,
+                    tp1_price,
+                    tp2_price,
+                    tp3_price,
                 ) = record
 
                 leverage = int(stored_leverage or SIMULATED_LEVERAGE)
@@ -358,32 +362,54 @@ def update_signal_outcome(
 
                 is_long = str(direction).upper() in ("LONG", "CALL / LONG")
 
+                # Target-based simulation: use the highest target reached.
+                # Keep the actual exit_price stored separately.
+                modeled_exit_price = float(exit_price)
+
+                if highest_target_hit >= 1:
+                    target_prices = (
+                        tp1_price,
+                        tp2_price,
+                        tp3_price,
+                    )
+
+                    if highest_target_hit > 3:
+                        print(
+                            "REPORTING DB ERROR: invalid target level:",
+                            record_id,
+                            highest_target_hit,
+                        )
+                        return False
+
+                    modeled_exit_price = float(
+                        target_prices[highest_target_hit - 1]
+                    )
+
+                    if modeled_exit_price <= 0:
+                        print(
+                            "REPORTING DB ERROR: invalid target price:",
+                            record_id,
+                            modeled_exit_price,
+                        )
+                        return False
+
                 price_change = (
-                    (exit_price - float(entry_price)) / float(entry_price)
+                    (modeled_exit_price - float(entry_price))
+                    / float(entry_price)
                     if is_long
-                    else (float(entry_price) - exit_price) / float(entry_price)
+                    else (float(entry_price) - modeled_exit_price)
+                    / float(entry_price)
                 )
 
-                
-                # Gross simulated return using this signal's leverage.
+                # Full-position simulated result at the highest target.
                 return_pct = price_change * leverage * 100
+                notional_usd = position_size_usd * leverage
 
-                # No simulated trading fees are deducted.
                 fees_usd = 0.0
 
                 if pnl_usd is None:
-                    notional_usd = position_size_usd * leverage
+                    pnl_usd = notional_usd * price_change
 
-                    if int(previous_target or 0) >= 1:
-                        remaining_pnl = (
-                            notional_usd * 0.5 * price_change
-                        )
-                        pnl_usd = (
-                            float(tp1_realized_pnl or 0.0)
-                            + remaining_pnl
-                        )
-                    else:
-                        pnl_usd = notional_usd * price_change
 
                 cur.execute("""
                     UPDATE signal_records
@@ -7828,44 +7854,7 @@ def monitor_active_trades():
                                 ACTIVE_TRADES[trade_id][f"tp{level}_hit"] = (
                                     level <= highest_target
                                 )
-                # Record 50% of the position's profit at TP1.
-                # The database condition prevents duplicate booking.
-                if highest_target >= 1:
-                    try:
-                        with psycopg.connect(DATABASE_URL) as conn:
-                            with conn.cursor() as cur:
-                                cur.execute(
-                                    """
-                                    UPDATE signal_records
-                                    SET tp1_realized_pnl_usd =
-                                        COALESCE(position_size_usd, %s)
-                                        * leverage
-                                        * 0.5
-                                        * CASE
-                                            WHEN UPPER(direction)
-                                                IN ('LONG', 'CALL / LONG')
-                                            THEN
-                                                (tp1_price - entry_price)
-                                                / entry_price
-                                            ELSE
-                                                (entry_price - tp1_price)
-                                                / entry_price
-                                          END
-                                    WHERE id = %s
-                                      AND status = 'OPEN'
-                                      AND highest_target_hit >= 1
-                                      AND tp1_realized_pnl_usd IS NULL
-                                    """,
-                                    (SIMULATED_MARGIN_USD, record_id),
-                                )
-
-                    except Exception as exc:
-                        print(
-                            "TP1 PARTIAL PROFIT SAVE ERROR:",
-                            record_id,
-                            repr(exc),
-                        )
-                        continue
+ 
                 # TP3 is the final outcome.
                 if highest_target == 3:
                     saved = update_signal_outcome(
