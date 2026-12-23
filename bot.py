@@ -762,7 +762,7 @@ def send_daily_report(audience, report_date=None):
                 f"Outcome: <b>{html.escape(status_text)}</b>",
                 f"Leverage: {leverage}x",
                 (
-                    f"Simulated P/L: "
+                    f"Estimated P/L: "
                     f"<b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>"
                 ),
                 "",
@@ -778,7 +778,7 @@ def send_daily_report(audience, report_date=None):
             f"Neutral/time exits: <b>{neutral}</b>",
             f"Win rate: <b>{win_rate:.1f}%</b>",
             (
-                f"Net daily simulated P/L: "
+                f"Net daily estimated P/L: "
                 f"<b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>"
             ),
             "",
@@ -10402,7 +10402,7 @@ def send_final_daily_report(audience, report_date):
                 f"{html.escape(str(direction))}",
                 f"Outcome: {html.escape(status_text)}{target_note}",
                 f"Leverage: {int(leverage or 25)}x",
-                f"Simulated P/L: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
+                f"Estimated P/L: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
                 "",
             ])
 
@@ -10411,7 +10411,7 @@ def send_final_daily_report(audience, report_date):
                 f"⚠️ <b>{html.escape(str(coin))}</b> — "
                 f"{html.escape(str(direction))}",
                 "Outcome: <b>UNRESOLVED — verified result unavailable</b>",
-                "Simulated P/L: Not calculated; excluded from totals",
+                "Estimated P/L: Not calculated; excluded from totals",
                 "",
             ])
 
@@ -10424,7 +10424,7 @@ def send_final_daily_report(audience, report_date):
             f"Losses: <b>{losses}</b>",
             f"Neutral/time exits: <b>{neutral}</b>",
             f"Win rate: <b>{win_rate:.1f}%</b>",
-            f"Net simulated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
+            f"Net Estimated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
         ])
 
         # Split long final reports into Telegram-safe messages.
