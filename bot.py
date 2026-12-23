@@ -68,7 +68,16 @@ try:
 except (TypeError, ValueError):
     SIMULATED_LEVERAGE = 25
 
-SIMULATED_LEVERAGE = max(25, min(100, SIMULATED_LEVERAGE))
+if SIMULATED_LEVERAGE not in (25, 50, 75, 100):
+    SIMULATED_LEVERAGE = 25
+
+# Risk limits apply to new signals, not existing trades.
+MIN_TP1_REWARD_RISK = 0.75
+MIN_TP1_PRICE_MOVE = 0.003
+MAX_MODELED_MARGIN_RISK = 0.75
+MODELED_FEE_RATE_PER_SIDE = 0.0006  # illustrative, not an exchange fee quote
+MAX_FREE_PER_SCAN = 1
+MAX_VIP_PER_SCAN = 2
 
 
 def init_reporting_db():
@@ -128,6 +137,10 @@ def init_reporting_db():
                 """)
                 cur.execute("""
                     ALTER TABLE signal_records
+                    ADD COLUMN IF NOT EXISTS pnl_model TEXT NOT NULL DEFAULT 'legacy_target_v1'
+                """)
+                cur.execute("""
+                    ALTER TABLE signal_records
                     ADD COLUMN IF NOT EXISTS tp1_realized_pnl_usd DOUBLE PRECISION
                 """)
                 cur.execute("""
@@ -135,7 +148,7 @@ def init_reporting_db():
                     SET tp1_realized_pnl_usd =
                         COALESCE(position_size_usd, 1000)
                         * leverage
-                        * 0.5
+                        * CASE WHEN pnl_model = 'equal_thirds_v1' THEN 1.0/3.0 ELSE 0.5 END
                         * CASE
                             WHEN UPPER(direction) IN ('LONG', 'CALL / LONG')
                             THEN (tp1_price - entry_price) / entry_price
@@ -232,11 +245,11 @@ def save_signal_record(
                         entry_price, stop_price,
                         tp1_price, tp2_price, tp3_price,
                         report_date, status,
-                        position_size_usd, leverage
+                        position_size_usd, leverage, pnl_model
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, 'OPEN', %s, %s
+                        %s, 'OPEN', %s, %s, 'equal_thirds_v1'
                     )
                     RETURNING id
                 """, (
@@ -270,6 +283,55 @@ def save_signal_record(
     except Exception as exc:
         print("REPORTING DB SAVE ERROR:", repr(exc))
         return False
+
+def modeled_trade_outcome(entry, direction, targets, highest_target, exit_price,
+                          margin, leverage, model):
+    """Calculate an explicitly modeled exit, never actual exchange fills."""
+    entry, exit_price, margin = map(float, (entry, exit_price, margin))
+    targets = tuple(float(x) for x in targets)
+    n = int(highest_target)
+    if (len(targets) != 3 or n not in range(4)
+            or not all(math.isfinite(x) and x > 0
+                       for x in (entry, exit_price, margin, *targets))):
+        raise ValueError("invalid modeled trade prices or target count")
+    if model == "equal_thirds_v1":
+        weighted_exit = (sum(targets[:n]) + (3 - n) * exit_price) / 3.0
+        notional = margin * leverage
+        fees = notional * MODELED_FEE_RATE_PER_SIDE * (1.0 + weighted_exit / entry)
+    elif model == "legacy_target_v1":
+        weighted_exit = targets[n - 1] if n else exit_price
+        notional = margin * leverage
+        fees = 0.0
+    else:
+        raise ValueError("unknown P/L model")
+    direction = str(direction).upper()
+    if direction not in ("LONG", "CALL / LONG", "SHORT", "PUT / SHORT"):
+        raise ValueError("unknown trade direction")
+    sign = 1.0 if direction in ("LONG", "CALL / LONG") else -1.0
+    pnl = notional * sign * (weighted_exit - entry) / entry - fees
+    return pnl, pnl / margin * 100.0, fees
+
+
+def modeled_outcome_label(status, pnl, highest_target):
+    pnl = float(pnl)
+    result = "WIN" if pnl > 0.005 else "LOSS" if pnl < -0.005 else "FLAT"
+    icon = "🟢" if result == "WIN" else "🔴" if result == "LOSS" else "⚪"
+    n = int(highest_target or 0)
+    if status == "SL":
+        detail = f"TP{n} HIT, THEN STOPPED" if n else "STOP BEFORE TP1"
+    elif status == "MIDNIGHT":
+        detail = f"TIME EXIT AFTER TP{n}" if n else "TIME EXIT — NO TARGET HIT"
+    elif n:
+        detail = f"TP{n} HIT"
+    else:
+        detail = str(status)
+    return icon, f"{result} — {detail}"
+
+
+def modeled_report_label(model):
+    return "Estimated net P/L" if model == "equal_thirds_v1" else "Legacy gross target estimate"
+
+
 
 def update_signal_outcome(
     record_id,
@@ -306,7 +368,8 @@ def update_signal_outcome(
                         position_size_usd,
                         tp1_price,
                         tp2_price,
-                        tp3_price
+                        tp3_price,
+                        pnl_model
                     FROM signal_records
                     WHERE id = %s AND status = 'OPEN'
                     FOR UPDATE
@@ -330,6 +393,7 @@ def update_signal_outcome(
                     tp1_price,
                     tp2_price,
                     tp3_price,
+                    pnl_model,
                 ) = record
 
                 leverage = int(stored_leverage or SIMULATED_LEVERAGE)
@@ -360,56 +424,10 @@ def update_signal_outcome(
                     print("REPORTING DB ERROR: invalid entry price:", entry_price)
                     return False
 
-                is_long = str(direction).upper() in ("LONG", "CALL / LONG")
-
-                # Target-based simulation: use the highest target reached.
-                # Keep the actual exit_price stored separately.
-                modeled_exit_price = float(exit_price)
-
-                if highest_target_hit >= 1:
-                    target_prices = (
-                        tp1_price,
-                        tp2_price,
-                        tp3_price,
-                    )
-
-                    if highest_target_hit > 3:
-                        print(
-                            "REPORTING DB ERROR: invalid target level:",
-                            record_id,
-                            highest_target_hit,
-                        )
-                        return False
-
-                    modeled_exit_price = float(
-                        target_prices[highest_target_hit - 1]
-                    )
-
-                    if modeled_exit_price <= 0:
-                        print(
-                            "REPORTING DB ERROR: invalid target price:",
-                            record_id,
-                            modeled_exit_price,
-                        )
-                        return False
-
-                price_change = (
-                    (modeled_exit_price - float(entry_price))
-                    / float(entry_price)
-                    if is_long
-                    else (float(entry_price) - modeled_exit_price)
-                    / float(entry_price)
+                pnl_usd, return_pct, fees_usd = modeled_trade_outcome(
+                    entry_price, direction, (tp1_price, tp2_price, tp3_price),
+                    highest_target_hit, exit_price, position_size_usd, leverage, pnl_model,
                 )
-
-                # Full-position simulated result at the highest target.
-                return_pct = price_change * leverage * 100
-                notional_usd = position_size_usd * leverage
-
-                fees_usd = 0.0
-
-                if pnl_usd is None:
-                    pnl_usd = notional_usd * price_change
-
 
                 cur.execute("""
                     UPDATE signal_records
@@ -420,7 +438,7 @@ def update_signal_outcome(
                         highest_target_hit = %s,
                         pnl_usd = %s,
                         position_size_usd = %s,
-                        fees_usd = 0
+                        fees_usd = %s
                     WHERE id = %s
                 """, (
                     status,
@@ -429,6 +447,7 @@ def update_signal_outcome(
                     highest_target_hit,
                     float(pnl_usd),
                     position_size_usd,
+                    float(fees_usd),
                     record_id,
                 ))
 
@@ -440,7 +459,7 @@ def update_signal_outcome(
             status,
             "leverage:", leverage,
             "return %:", round(return_pct, 4),
-            "simulated gross P/L:", round(float(pnl_usd), 2),
+            "estimated P/L:", round(float(pnl_usd), 2),
         )
         return True
 
@@ -615,6 +634,9 @@ def finalize_open_trades_for_date(report_date):
 
             if not saved:
                 all_closed = False
+            else:
+                with ACTIVE_TRADES_LOCK:
+                    ACTIVE_TRADES.pop(str(record_id), None)
 
         print(
             "MIDNIGHT FINALIZER:",
@@ -665,7 +687,7 @@ def send_daily_report(audience, report_date=None):
 
                 cur.execute("""
                     SELECT coin, direction, status, pnl_usd,
-                           highest_target_hit, leverage
+                           highest_target_hit, leverage, pnl_model
                     FROM signal_records
                     WHERE report_date = %s AND audience = %s
                     ORDER BY sent_at ASC
@@ -690,13 +712,13 @@ def send_daily_report(audience, report_date=None):
             if row[2] == "OPEN" or row[3] is None
         ]
 
-        wins = sum(1 for row in completed if int(row[4] or 0) >= 1)
-        losses = sum(
-            1 for row in completed
-            if str(row[2]) == "SL" and int(row[4] or 0) == 0
-        )
+        wins = sum(1 for row in completed if float(row[3]) > 0.005)
+        losses = sum(1 for row in completed if float(row[3]) < -0.005)
         neutral = len(completed) - wins - losses
-        net_pnl = sum(float(row[3]) for row in completed)
+        target_hits = sum(1 for row in completed if int(row[4] or 0) >= 1)
+        time_exits = sum(1 for row in completed if row[2] == "MIDNIGHT")
+        net_pnl = sum(float(row[3]) for row in completed if row[6] == "equal_thirds_v1")
+        legacy_pnl = sum(float(row[3]) for row in completed if row[6] != "equal_thirds_v1")
         decided = wins + losses
         win_rate = wins / decided * 100 if decided else 0.0
 
@@ -713,7 +735,7 @@ def send_daily_report(audience, report_date=None):
         ]
 
         
-        for coin, direction, status, pnl, highest_target, leverage in rows:
+        for coin, direction, status, pnl, highest_target, leverage, pnl_model in rows:
             coin_text = html.escape(str(coin))
             direction_text = html.escape(str(direction))
             leverage = int(leverage or 25)
@@ -737,32 +759,14 @@ def send_daily_report(audience, report_date=None):
                 continue
 
             pnl = float(pnl)
-            result_icon = (
-                "🟢" if highest_target >= 1
-                else "🔴" if status == "SL"
-                else "⚪"
-            )
-
-            if highest_target >= 1 and status == "SL":
-                status_text = (
-                    f"WIN — TP{highest_target} HIT, "
-                    "THEN STOPPED"
-                )
-            elif highest_target >= 1:
-                status_text = f"WIN — TP{highest_target} HIT"
-            elif status == "SL":
-                status_text = "LOSS — STOP BEFORE TP1"
-            elif status == "MIDNIGHT":
-                status_text = "TIME EXIT — NO TARGET HIT"
-            else:
-                status_text = str(status)
+            result_icon, status_text = modeled_outcome_label(status, pnl, highest_target)
 
             report_lines.extend([
                 f"{result_icon} <b>{coin_text}</b> — {direction_text}",
                 f"Outcome: <b>{html.escape(status_text)}</b>",
                 f"Leverage: {leverage}x",
                 (
-                    f"Estimated P/L: "
+                    f"{modeled_report_label(pnl_model)}: "
                     f"<b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>"
                 ),
                 "",
@@ -775,12 +779,15 @@ def send_daily_report(audience, report_date=None):
             f"Pending: <b>{len(pending)}</b>",
             f"Wins: <b>{wins}</b>",
             f"Losses: <b>{losses}</b>",
-            f"Neutral/time exits: <b>{neutral}</b>",
-            f"Win rate: <b>{win_rate:.1f}%</b>",
+            f"Flat: <b>{neutral}</b> | Time exits: <b>{time_exits}</b>",
+            f"Target hits: <b>{target_hits}/{len(completed)}</b>",
+            f"Modeled P/L win rate: <b>{win_rate:.1f}%</b>",
             (
-                f"Net daily estimated P/L: "
+                f"New-plan estimated net P/L: "
                 f"<b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>"
             ),
+            f"Legacy gross estimates: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>",
+            "New plan: one-third per TP; remaining size closes at stop/time exit. Estimated 0.06% fee per side; excludes funding/slippage. Not exchange fills.",
             "",
         ])
 
@@ -2795,136 +2802,79 @@ def pivot_points(
     return highs, lows
 
 
-def select_structural_targets(
-    entry_price,
-    direction,
-    timeframe_results,
-    atr,
-):
-    """
-    Select take-profit objectives from confirmed swing levels
-    across multiple timeframes.
-
-    ATR is used only as a fallback when structural levels
-    are unavailable or insufficient.
-    """
-
-    if (
-        not isinstance(entry_price, (int, float))
-        or entry_price <= 0
-        or not isinstance(atr, (int, float))
-        or atr <= 0
-    ):
-        return None
-
-    is_long = direction == "CALL / LONG"
-
-    timeframe_priority = (
-        "15m",
-        "1h",
-        "4h",
-        "1D",
-        "30m",
-        "5m",
+def trade_plan_risk_ok(entry, stop, tp1, direction, leverage=25):
+    if not all(math.isfinite(float(x)) and float(x) > 0 for x in (entry, stop, tp1)):
+        return False
+    entry, stop, tp1 = map(float, (entry, stop, tp1))
+    if direction in ("CALL / LONG", "LONG"):
+        ordered = stop < entry < tp1
+    elif direction in ("PUT / SHORT", "SHORT"):
+        ordered = tp1 < entry < stop
+    else:
+        return False
+    risk = abs(entry - stop)
+    reward = abs(tp1 - entry)
+    return (
+        ordered and risk > 0
+        and risk / entry * leverage <= MAX_MODELED_MARGIN_RISK + 1e-9
+        and reward + 1e-12 >= max(risk * MIN_TP1_REWARD_RISK, entry * MIN_TP1_PRICE_MOVE)
     )
 
+
+def select_structural_targets(entry_price, direction, timeframe_results, atr, risk_distance):
+    """Plan distinct objectives by reward/risk and chart significance, not distance alone."""
+    if (not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+                for x in (entry_price, atr, risk_distance))
+            or direction not in ("CALL / LONG", "PUT / SHORT")):
+        return None
+    sign = 1 if direction == "CALL / LONG" else -1
     candidates = []
-
-    for timeframe in timeframe_priority:
+    for timeframe in ("5m", "15m", "30m", "1h", "4h", "1D"):
         item = timeframe_results.get(timeframe, {})
-
         if not item.get("valid"):
             continue
-
-        levels = (
-            item.get("swing_highs", [])
-            if is_long
-            else item.get("swing_lows", [])
-        )
-
-        for level in levels:
+        key = "swing_highs" if sign == 1 else "swing_lows"
+        for level in item.get(key, []):
             try:
                 level = float(level)
             except (TypeError, ValueError):
                 continue
-
-            if not math.isfinite(level) or level <= 0:
-                continue
-
-            distance = (
-                level - entry_price
-                if is_long
-                else entry_price - level
-            )
-
-            # Ignore levels too close to the entry.
-            if distance < atr * 0.35:
-                continue
-
-            candidates.append({
-                "price": level,
-                "distance": distance,
-                "timeframe": timeframe,
-            })
-
-    # Closest valid structural objectives come first.
-    candidates.sort(key=lambda x: x["distance"])
-
-    selected = []
-
-    # Avoid selecting multiple pivots clustered at nearly
-    # the same price.
-    minimum_spacing = atr * 0.75
-
-    for candidate in candidates:
-        if any(
-            abs(candidate["price"] - chosen["price"])
-            < minimum_spacing
-            for chosen in selected
-        ):
-            continue
-
-        selected.append(candidate)
-
-        if len(selected) == 3:
-            break
-
-    # Use ATR extensions only when the chart does not provide
-    # enough distinct structural objectives.
-    fallback_distance = (
-        selected[-1]["distance"] + atr * 1.5
-        if selected
-        else atr * 1.5
+            distance = sign * (level - entry_price)
+            if math.isfinite(level) and level > 0 and distance > 0:
+                candidates.append((distance, level, timeframe))
+    floor = max(MIN_TP1_REWARD_RISK * risk_distance, MIN_TP1_PRICE_MOVE * entry_price)
+    # A nearby confirmed hourly-or-higher barrier is a reason to wait,
+    # not merely to choose a farther target beyond the barrier.
+    if any(distance < floor * 0.8 and tf in ("1h", "4h", "1D")
+           for distance, _, tf in candidates):
+        return None
+    spacing = max(atr * 0.5, risk_distance * 0.35)
+    bands = (
+        (floor, max(1.35 * risk_distance, floor * 1.25), ("15m", "5m", "30m", "1h", "4h", "1D")),
+        (max(1.5 * risk_distance, floor + spacing), max(2.75 * risk_distance, floor + 2 * spacing), ("1h", "30m", "15m", "4h", "1D", "5m")),
+        (max(2.25 * risk_distance, floor + 2 * spacing), max(4.0 * risk_distance, floor + 3 * spacing), ("4h", "1h", "1D", "30m", "15m", "5m")),
     )
-
-    while len(selected) < 3:
-        if is_long:
-            target_price = entry_price + fallback_distance
+    selected = []
+    for lower, upper, preferred in bands:
+        if selected:
+            lower = max(lower, selected[-1][0] + spacing)
+        upper = max(upper, lower)
+        eligible = [c for c in candidates if lower <= c[0] <= upper]
+        if eligible:
+            # Prefer timeframe role, then nearest qualifying level.
+            chosen = min(eligible, key=lambda c: (preferred.index(c[2]), c[0]))
         else:
-            target_price = entry_price - fallback_distance
-
-        selected.append({
-            "price": target_price,
-            "distance": fallback_distance,
-            "timeframe": "ATR fallback",
-        })
-
-        fallback_distance += atr * 1.5
-
-    targets = [
-        item["price"]
-        for item in selected
-    ]
-
+            # No suitable confirmed pivot in the band. Use and label the
+            # minimum risk-based projection rather than pretending it is structure.
+            chosen = (lower, entry_price + sign * lower, "Risk/ATR projection")
+        if not math.isfinite(chosen[1]) or chosen[1] <= 0:
+            return None
+        selected.append(chosen)
     return {
-        "target_1": targets[0],
-        "target_2": targets[1],
-        "target_3": targets[2],
-        "sources": [
-            item["timeframe"]
-            for item in selected
-        ],
+        "target_1": selected[0][1], "target_2": selected[1][1], "target_3": selected[2][1],
+        "sources": [c[2] for c in selected],
     }
+
 
 def calculate_structure(candles):
     """
@@ -4734,9 +4684,9 @@ def analyze_timeframe(
 
     structure = calculate_structure(candles)
 
-    # Confirmed swing levels for structural target selection.
-    # The newest candle is excluded because it may still be forming.
-    completed_candles = candles[:-1][-100:]
+    # get_market_candles already removes unfinished bars. Pivot confirmation
+    # itself requires three completed bars to the right of a swing.
+    completed_candles = candles[-100:]
 
     swing_highs, swing_lows = pivot_points(
         completed_candles,
@@ -6800,48 +6750,36 @@ def build_signal(
     # ========================================================
 
     stop_source = "ATR fallback"
+    is_long = direction == "CALL / LONG"
+    invalidation = entry_price - atr * 1.5 if is_long else entry_price + atr * 1.5
+    stop_timeframes = [entry_timeframe]
+    if entry_timeframe == "5m":
+        stop_timeframes.append("15m")
+    elif entry_timeframe == "15m":
+        stop_timeframes.append("1h")
 
-    if direction == "CALL / LONG":
+    for stop_tf in stop_timeframes:
+        context = timeframe_results.get(stop_tf, {})
+        if stop_tf != entry_timeframe and not context.get("valid"):
+            continue
+        key = "swing_lows" if is_long else "swing_highs"
         structural_stops = [
-            float(level)
-            for level in anchor.get("swing_lows", [])
-            if isinstance(level, (int, float))
-            and math.isfinite(float(level))
-            and 0 < float(level) < entry_price
+            float(level) for level in context.get(key, [])
+            if isinstance(level, (int, float)) and math.isfinite(float(level))
+            and (0 < float(level) < entry_price if is_long else float(level) > entry_price)
         ]
-
-        if structural_stops:
-            candidate_stop = max(structural_stops) - (atr * 0.2)
-            candidate_risk = entry_price - candidate_stop
-
-            if atr * 0.75 <= candidate_risk <= atr * 3.0:
-                invalidation = candidate_stop
-                stop_source = "Structural swing low"
-            else:
-                invalidation = entry_price - (atr * 1.5)
-        else:
-            invalidation = entry_price - (atr * 1.5)
-
-    else:
-        structural_stops = [
-            float(level)
-            for level in anchor.get("swing_highs", [])
-            if isinstance(level, (int, float))
-            and math.isfinite(float(level))
-            and float(level) > entry_price
-        ]
-
-        if structural_stops:
-            candidate_stop = min(structural_stops) + (atr * 0.2)
-            candidate_risk = candidate_stop - entry_price
-
-            if atr * 0.75 <= candidate_risk <= atr * 3.0:
-                invalidation = candidate_stop
-                stop_source = "Structural swing high"
-            else:
-                invalidation = entry_price + (atr * 1.5)
-        else:
-            invalidation = entry_price + (atr * 1.5)
+        if not structural_stops:
+            continue
+        candidate_stop = (
+            max(structural_stops) - atr * 0.2 if is_long
+            else min(structural_stops) + atr * 0.2
+        )
+        candidate_risk = abs(entry_price - candidate_stop)
+        if (candidate_stop > 0 and atr * 0.75 <= candidate_risk <= atr * 3.0
+                and candidate_risk / entry_price * SIMULATED_LEVERAGE <= MAX_MODELED_MARGIN_RISK):
+            invalidation = candidate_stop
+            stop_source = f"{stop_tf} structural swing {'low' if is_long else 'high'}"
+            break
 
     print(
         "STOP LOSS SELECTED:",
@@ -6857,6 +6795,7 @@ def build_signal(
         direction=direction,
         timeframe_results=timeframe_results,
         atr=atr,
+        risk_distance=abs(entry_price - invalidation),
     )
 
     if not target_selection:
@@ -6922,7 +6861,7 @@ def build_signal(
 
     if (
         not math.isfinite(reward_risk_1)
-        or reward_risk_1 <= 0
+        or not trade_plan_risk_ok(entry_price, invalidation, target_1, direction, SIMULATED_LEVERAGE)
     ):
         print(
             "SIGNAL REJECTED:",
@@ -7493,10 +7432,8 @@ def validate_signal_entry_price(analysis, audience):
         return False
 
 
-    # Shift every structural level by the same live-price delta.
-    # Preserve the original stop distance and target spacing.
+    # Preserve confirmed chart levels; only the actual entry changes.
     risk_distance = abs(entry - stop)
-    delta = live_price - entry
 
     if risk_distance <= 0 or live_price <= 0:
         print(
@@ -7518,10 +7455,10 @@ def validate_signal_entry_price(analysis, audience):
         return False
 
     new_entry = live_price
-    new_stop = stop + delta
-    new_tp1 = tp1 + delta
-    new_tp2 = tp2 + delta
-    new_tp3 = tp3 + delta
+    new_stop = stop
+    new_tp1 = tp1
+    new_tp2 = tp2
+    new_tp3 = tp3
 
     levels = (
         new_entry,
@@ -7584,7 +7521,7 @@ def validate_signal_entry_price(analysis, audience):
 
     if (
         not math.isfinite(final_reward_risk_1)
-        or final_reward_risk_1 <= 0
+        or not trade_plan_risk_ok(new_entry, new_stop, new_tp1, direction, SIMULATED_LEVERAGE)
     ):
         print(
             "SIGNAL PRICE CHECK REJECTED:",
@@ -7603,6 +7540,11 @@ def validate_signal_entry_price(analysis, audience):
         "entry=", entry,
         "live=", live_price,
         "source=", price_source,
+        "stop=", new_stop,
+        "tp1=", new_tp1,
+        "tp2=", new_tp2,
+        "tp3=", new_tp3,
+        "TP1_RR=", round(final_reward_risk_1, 3),
     )
     return True
 
@@ -8237,7 +8179,9 @@ def build_signal_message(analysis, audience="free"):
         f"🎯 <b>TP1:</b> {format_price(tp1)}\n"
         f"🎯 <b>TP2:</b> {format_price(tp2)}\n"
         f"🎯 <b>TP3:</b> {format_price(tp3)}\n"
-        f"🛑 <b>Stop-loss:</b> {format_price(stop)}"
+        f"🛑 <b>Stop-loss:</b> {format_price(stop)}\n"
+        f"📐 <b>TP1 reward/risk:</b> {signal.get('reward_risk_1', 0):.2f}R\n"
+        "Model: take one-third at each TP; remaining size closes at stop/time exit."
     )
 
 # ============================================================
@@ -8276,9 +8220,7 @@ def run_signal_engine():
                     analysis["signal"]
                 )
 
-            if free_sent >= (
-                MAX_FREE_SIGNALS_PER_DAY
-            ):
+            if free_sent >= min(MAX_FREE_SIGNALS_PER_DAY, MAX_FREE_PER_SCAN):
 
                 break
 
@@ -8337,6 +8279,7 @@ def run_signal_engine():
                     signal["target_1"],
                     signal["target_2"],
                     signal["target_3"],
+                    leverage=SIMULATED_LEVERAGE,
                 )
 
                 free_sent += 1
@@ -8373,9 +8316,7 @@ def run_signal_engine():
                     analysis["signal"]
                 )
 
-            if vip_sent >= (
-                MAX_VIP_SIGNALS_PER_DAY
-            ):
+            if vip_sent >= min(MAX_VIP_SIGNALS_PER_DAY, MAX_VIP_PER_SCAN):
 
                 break
 
@@ -8434,6 +8375,7 @@ def run_signal_engine():
                     signal["target_1"],
                     signal["target_2"],
                     signal["target_3"],
+                    leverage=SIMULATED_LEVERAGE,
                 )
 
                 register_active_trade(
@@ -10327,7 +10269,7 @@ def send_final_daily_report(audience, report_date):
 
                 cur.execute("""
                     SELECT coin, direction, status, pnl_usd,
-                           highest_target_hit, leverage
+                           highest_target_hit, leverage, pnl_model
                     FROM signal_records
                     WHERE report_date = %s AND audience = %s
                     ORDER BY sent_at ASC
@@ -10350,13 +10292,13 @@ def send_final_daily_report(audience, report_date):
             if row[2] == "OPEN" or row[3] is None
         ]
         
-        wins = sum(1 for row in completed if int(row[4] or 0) >= 1)
-        losses = sum(
-            1 for row in completed
-            if str(row[2]) == "SL" and int(row[4] or 0) == 0
-        )
+        wins = sum(1 for row in completed if float(row[3]) > 0.005)
+        losses = sum(1 for row in completed if float(row[3]) < -0.005)
         neutral = len(completed) - wins - losses
-        net_pnl = sum(float(row[3]) for row in completed)
+        target_hits = sum(1 for row in completed if int(row[4] or 0) >= 1)
+        time_exits = sum(1 for row in completed if row[2] == "MIDNIGHT")
+        net_pnl = sum(float(row[3]) for row in completed if row[6] == "equal_thirds_v1")
+        legacy_pnl = sum(float(row[3]) for row in completed if row[6] != "equal_thirds_v1")
         decided = wins + losses
         win_rate = wins / decided * 100 if decided else 0.0
 
@@ -10368,29 +10310,11 @@ def send_final_daily_report(audience, report_date):
         ]
 
         
-        for coin, direction, status, pnl, highest_target, leverage in completed:
+        for coin, direction, status, pnl, highest_target, leverage, pnl_model in completed:
             pnl = float(pnl)
             highest_target = int(highest_target or 0)
 
-            icon = (
-                "🟢" if highest_target >= 1
-                else "🔴" if status == "SL"
-                else "⚪"
-            )
-
-            if highest_target >= 1 and status == "SL":
-                status_text = (
-                    f"WIN — TP{highest_target} HIT, "
-                    "THEN STOPPED"
-                )
-            elif highest_target >= 1:
-                status_text = f"WIN — TP{highest_target} HIT"
-            elif status == "SL":
-                status_text = "LOSS — STOP BEFORE TP1"
-            elif status == "MIDNIGHT":
-                status_text = "TIME EXIT — NO TARGET HIT"
-            else:
-                status_text = str(status)
+            icon, status_text = modeled_outcome_label(status, pnl, highest_target)
 
             target_note = (
                 f" | Highest target: TP{highest_target}"
@@ -10402,11 +10326,11 @@ def send_final_daily_report(audience, report_date):
                 f"{html.escape(str(direction))}",
                 f"Outcome: {html.escape(status_text)}{target_note}",
                 f"Leverage: {int(leverage or 25)}x",
-                f"Estimated P/L: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
+                f"{modeled_report_label(pnl_model)}: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
                 "",
             ])
 
-        for coin, direction, status, pnl, highest_target, leverage in unresolved:
+        for coin, direction, status, pnl, highest_target, leverage, pnl_model in unresolved:
             lines.extend([
                 f"⚠️ <b>{html.escape(str(coin))}</b> — "
                 f"{html.escape(str(direction))}",
@@ -10422,9 +10346,12 @@ def send_final_daily_report(audience, report_date):
             f"Unresolved: <b>{len(unresolved)}</b>",
             f"Wins: <b>{wins}</b>",
             f"Losses: <b>{losses}</b>",
-            f"Neutral/time exits: <b>{neutral}</b>",
-            f"Win rate: <b>{win_rate:.1f}%</b>",
-            f"Net Estimated P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
+            f"Flat: <b>{neutral}</b> | Time exits: <b>{time_exits}</b>",
+            f"Target hits: <b>{target_hits}/{len(completed)}</b>",
+            f"Modeled P/L win rate: <b>{win_rate:.1f}%</b>",
+            f"New-plan estimated net P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
+            f"Legacy gross estimates: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>",
+            "New plan: one-third per TP; remaining size closes at stop/time exit. Estimated 0.06% fee per side; excludes funding/slippage. Not exchange fills.",
         ])
 
         # Split long final reports into Telegram-safe messages.
