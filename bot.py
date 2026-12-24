@@ -650,203 +650,6 @@ def finalize_open_trades_for_date(report_date):
         print("MIDNIGHT FINALIZER ERROR:", repr(exc))
         return False
         
-def send_daily_report(audience, report_date=None):
-    if audience not in ("free", "vip"):
-        return False
-
-    chat_id = (
-        FREE_SIGNAL_CHAT_ID
-        if audience == "free"
-        else VIP_SIGNAL_CHAT_ID
-    )
-
-    if not DATABASE_URL or not chat_id:
-        print("DAILY REPORT SKIPPED: missing database or chat ID.")
-        return False
-
-    if report_date is None:
-        report_date = datetime.now(
-            ZoneInfo("America/New_York")
-        ).date()
-
-    try:
-        with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT 1
-                    FROM daily_report_log
-                    WHERE report_date = %s AND audience = %s
-                """, (report_date, audience))
-
-                if cur.fetchone():
-                    print(
-                        "DAILY REPORT ALREADY SENT:",
-                        audience, report_date,
-                    )
-                    return False
-
-                cur.execute("""
-                    SELECT coin, direction, status, pnl_usd,
-                           highest_target_hit, leverage, pnl_model
-                    FROM signal_records
-                    WHERE report_date = %s AND audience = %s
-                    ORDER BY sent_at ASC
-                """, (report_date, audience))
-
-                rows = cur.fetchall()
-
-        if not rows:
-            print(
-                "DAILY REPORT SKIPPED: no signals:",
-                audience, report_date,
-            )
-            return False
-
-        completed = [
-            row for row in rows
-            if row[2] != "OPEN" and row[3] is not None
-        ]
-
-        pending = [
-            row for row in rows
-            if row[2] == "OPEN" or row[3] is None
-        ]
-
-        wins = sum(1 for row in completed if float(row[3]) > 0.005)
-        losses = sum(1 for row in completed if float(row[3]) < -0.005)
-        neutral = len(completed) - wins - losses
-        target_hits = sum(1 for row in completed if int(row[4] or 0) >= 1)
-        time_exits = sum(1 for row in completed if row[2] == "MIDNIGHT")
-        net_pnl = sum(float(row[3]) for row in completed if row[6] == "equal_thirds_v1")
-        legacy_pnl = sum(float(row[3]) for row in completed if row[6] != "equal_thirds_v1")
-        decided = wins + losses
-        win_rate = wins / decided * 100 if decided else 0.0
-
-        title = (
-            "FREE DAILY RESULTS"
-            if audience == "free"
-            else "VIP DAILY RESULTS"
-        )
-
-        report_lines = [
-            f"<b>📊 SIDESHIFT AI — {title}</b>",
-            f"📅 {report_date.strftime('%b %d, %Y')}",
-            "",
-        ]
-
-        
-        for coin, direction, status, pnl, highest_target, leverage, pnl_model in rows:
-            coin_text = html.escape(str(coin))
-            direction_text = html.escape(str(direction))
-            leverage = int(leverage or 25)
-            highest_target = int(highest_target or 0)
-
-            if status == "OPEN" or pnl is None:
-                if highest_target > 0:
-                    outcome = (
-                        f"⏳ PENDING — TP{highest_target} reached so far"
-                    )
-                else:
-                    outcome = "⏳ PENDING — no target confirmed yet"
-
-                report_lines.extend([
-                    f"⏳ <b>{coin_text}</b> — {direction_text}",
-                    f"Status: {outcome}",
-                    f"Leverage: {leverage}x",
-                    "P/L: Pending",
-                    "",
-                ])
-                continue
-
-            pnl = float(pnl)
-            result_icon, status_text = modeled_outcome_label(status, pnl, highest_target)
-
-            report_lines.extend([
-                f"{result_icon} <b>{coin_text}</b> — {direction_text}",
-                f"Outcome: <b>{html.escape(status_text)}</b>",
-                f"Leverage: {leverage}x",
-                (
-                    f"{modeled_report_label(pnl_model)}: "
-                    f"<b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>"
-                ),
-                "",
-            ])
-
-        report_lines.extend([
-            "━━━━━━━━━━━━━━━━━━",
-            f"Signals sent: <b>{len(rows)}</b>",
-            f"Completed: <b>{len(completed)}</b>",
-            f"Pending: <b>{len(pending)}</b>",
-            f"Wins: <b>{wins}</b>",
-            f"Losses: <b>{losses}</b>",
-            f"Flat: <b>{neutral}</b> | Time exits: <b>{time_exits}</b>",
-            f"Target hits: <b>{target_hits}/{len(completed)}</b>",
-            f"Modeled P/L win rate: <b>{win_rate:.1f}%</b>",
-            (
-                f"New-plan estimated net P/L: "
-                f"<b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>"
-            ),
-            f"Legacy gross estimates: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>",
-            "New plan: one-third per TP; remaining size closes at stop/time exit. Estimated 0.06% fee per side; excludes funding/slippage. Not exchange fills.",
-            "",
-        ])
-
-
-        # Split the report before Telegram's message-length limit.
-        chunks = []
-        current = []
-
-        for line in report_lines:
-            candidate = "\n".join(current + [line])
-
-            if len(candidate) > 3200 and current:
-                chunks.append("\n".join(current))
-                current = [line]
-            else:
-                current.append(line)
-
-        if current:
-            chunks.append("\n".join(current))
-
-        for index, message in enumerate(chunks, start=1):
-            if len(chunks) > 1:
-                message = (
-                    f"<b>{html.escape(title)} "
-                    f"({index}/{len(chunks)})</b>\n\n"
-                    + message
-                )
-
-            if not send_telegram(message, chat_id):
-                print(
-                    "DAILY REPORT SEND FAILED:",
-                    audience, report_date,
-                    "part:", index,
-                )
-                return False
-
-        with psycopg.connect(DATABASE_URL, connect_timeout=10) as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    INSERT INTO daily_report_log (report_date, audience)
-                    VALUES (%s, %s)
-                    ON CONFLICT (report_date, audience) DO NOTHING
-                """, (report_date, audience))
-            conn.commit()
-
-        print(
-            "DAILY REPORT SENT:",
-            audience, report_date,
-            "completed:", len(completed),
-            "pending:", len(pending),
-            "net P/L:", round(net_pnl, 2),
-        )
-        return True
-
-    except Exception as exc:
-        print("DAILY REPORT ERROR:", audience, repr(exc))
-        return False
-
-
 # ============================================================
 # ENVIRONMENT
 # ============================================================
@@ -8179,9 +7982,7 @@ def build_signal_message(analysis, audience="free"):
         f"🎯 <b>TP1:</b> {format_price(tp1)}\n"
         f"🎯 <b>TP2:</b> {format_price(tp2)}\n"
         f"🎯 <b>TP3:</b> {format_price(tp3)}\n"
-        f"🛑 <b>Stop-loss:</b> {format_price(stop)}\n"
-        f"📐 <b>TP1 reward/risk:</b> {signal.get('reward_risk_1', 0):.2f}R\n"
-        "Model: take one-third at each TP; remaining size closes at stop/time exit."
+        f"🛑 <b>Stop-loss:</b> {format_price(stop)}"
     )
 
 # ============================================================
@@ -8296,10 +8097,6 @@ def run_signal_engine():
                    coin,
                 )
 
-    if FREE_SIGNAL_CHAT_ID and audience_can_send("free") is False:
-        send_daily_report("free")
-
-
     # --------------------------------------------------------
     # VIP
     # --------------------------------------------------------
@@ -8390,10 +8187,6 @@ def run_signal_engine():
                     "VIP SIGNAL SENT:",
                     coin,
                 )
-
-    if VIP_SIGNAL_CHAT_ID and audience_can_send("vip") is False:
-        send_daily_report("vip")
-
 
     print(
         "FREE TODAY:",
@@ -10349,10 +10142,12 @@ def send_final_daily_report(audience, report_date):
             f"Flat: <b>{neutral}</b> | Time exits: <b>{time_exits}</b>",
             f"Target hits: <b>{target_hits}/{len(completed)}</b>",
             f"Modeled P/L win rate: <b>{win_rate:.1f}%</b>",
-            f"New-plan estimated net P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>",
-            f"Legacy gross estimates: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>",
-            "New plan: one-third per TP; remaining size closes at stop/time exit. Estimated 0.06% fee per side; excludes funding/slippage. Not exchange fills.",
         ])
+        if any(row[6] == "equal_thirds_v1" for row in completed):
+            lines.append(f"Estimated net P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>")
+        if any(row[6] != "equal_thirds_v1" for row in completed):
+            lines.append(f"Legacy gross estimate: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>")
+        lines.append("P/L figures are estimates, not exchange fills; funding/slippage excluded.")
 
         # Split long final reports into Telegram-safe messages.
         max_message_length = 3500
@@ -10439,24 +10234,7 @@ def daily_report_loop():
                     repr(exc),
                 )
 
-            with psycopg.connect(
-                DATABASE_URL,
-                connect_timeout=10,
-            ) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("""
-                        SELECT DISTINCT sr.report_date, sr.audience
-                        FROM signal_records sr
-                        LEFT JOIN daily_report_log dr
-                          ON dr.report_date = sr.report_date
-                         AND dr.audience = sr.audience
-                        WHERE sr.report_date <= %s
-                          AND dr.report_date IS NULL
-                        ORDER BY sr.report_date, sr.audience
-                    """, (today,))
-                    pending_reports = cur.fetchall()
-
-            # Send a separate final recap for previous reporting days.
+            # Publish only the end-of-day recap, never an intraday pending list.
             with psycopg.connect(
                 DATABASE_URL,
                 connect_timeout=10,
