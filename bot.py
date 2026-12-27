@@ -318,7 +318,14 @@ def modeled_outcome_label(status, pnl, highest_target):
     icon = "🟢" if result == "WIN" else "🔴" if result == "LOSS" else "⚪"
     n = int(highest_target or 0)
     # Target achievement is informational; the icon and P/L describe net outcome.
-    detail = f"TP{n} HIT" if n else "NO TARGET HIT"
+    if n:
+        detail = f"TP{n} HIT"
+    elif status == "SL":
+        detail = f"{result} — SL HIT"
+    elif status == "MIDNIGHT":
+        detail = "TIME EXIT"
+    else:
+        detail = "NO TARGET HIT"
     return icon, detail
 
 
@@ -10099,7 +10106,7 @@ def send_final_daily_report(audience, report_date):
             lines.extend([
                 f"{icon} <b>{html.escape(str(coin))}</b> — "
                 f"{html.escape(str(direction))}",
-                f"Target: {html.escape(status_text)}",
+                f"{'Target' if highest_target else 'Outcome'}: {html.escape(status_text)}",
                 f"Leverage: {int(leverage or 25)}x",
                 f"{modeled_report_label(pnl_model)}: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
                 "",
