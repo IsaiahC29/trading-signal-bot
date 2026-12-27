@@ -317,15 +317,9 @@ def modeled_outcome_label(status, pnl, highest_target):
     result = "WIN" if pnl > 0.005 else "LOSS" if pnl < -0.005 else "FLAT"
     icon = "🟢" if result == "WIN" else "🔴" if result == "LOSS" else "⚪"
     n = int(highest_target or 0)
-    if status == "SL":
-        detail = f"TP{n} HIT, THEN STOPPED" if n else "STOP BEFORE TP1"
-    elif status == "MIDNIGHT":
-        detail = f"TIME EXIT AFTER TP{n}" if n else "TIME EXIT — NO TARGET HIT"
-    elif n:
-        detail = f"TP{n} HIT"
-    else:
-        detail = str(status)
-    return icon, f"{result} — {detail}"
+    # Target achievement is informational; the icon and P/L describe net outcome.
+    detail = f"TP{n} HIT" if n else "NO TARGET HIT"
+    return icon, detail
 
 
 def modeled_report_label(model):
@@ -7585,9 +7579,6 @@ def monitor_active_trades():
                         + format_price(target_price)
                     )
 
-                    if highest_target == 3:
-                        message += "\n\n<i>Trade monitoring closed.</i>"
-
                     send_trade_update(trade, message)
 
                     with ACTIVE_TRADES_LOCK:
@@ -7633,20 +7624,15 @@ def monitor_active_trades():
                     final_status = "SL"
                     final_exit = effective_stop
 
-                    if highest_target > 0:
-                        message = (
-                            "<b>🛑 STOP LOSS HIT AFTER TARGET</b>\n\n"
-                            + prefix
-                            + f"<b>Highest target reached:</b> TP{highest_target}\n"
-                            + f"<b>Modeled exit:</b> {format_price(final_exit)}\n"
-                            + "<i>Target progress is recorded separately; final exit was the stop.</i>"
-                        )
-                    else:
+                    # Target hits already have their own subscriber notification.
+                    # Close internally after a later stop; retain the actual modeled
+                    # exit, P/L and target progress for the final recap.
+                    message = None
+                    if highest_target == 0:
                         message = (
                             "<b>🛑 STOP LOSS HIT</b>\n\n"
                             + prefix
-                            + f"<b>Modeled exit:</b> {format_price(final_exit)}\n"
-                            + "<i>Trade monitoring closed.</i>"
+                            + f"<b>Modeled exit:</b> {format_price(final_exit)}"
                         )
 
 
@@ -7671,7 +7657,8 @@ def monitor_active_trades():
                         )
                         continue
                         
-                    send_trade_update(trade, message)
+                    if message is not None:
+                        send_trade_update(trade, message)
 
                     with ACTIVE_TRADES_LOCK:
                         ACTIVE_TRADES.pop(trade_id, None)
@@ -10109,15 +10096,10 @@ def send_final_daily_report(audience, report_date):
 
             icon, status_text = modeled_outcome_label(status, pnl, highest_target)
 
-            target_note = (
-                f" | Highest target: TP{highest_target}"
-                if highest_target else ""
-            )
-
             lines.extend([
                 f"{icon} <b>{html.escape(str(coin))}</b> — "
                 f"{html.escape(str(direction))}",
-                f"Outcome: {html.escape(status_text)}{target_note}",
+                f"Target: {html.escape(status_text)}",
                 f"Leverage: {int(leverage or 25)}x",
                 f"{modeled_report_label(pnl_model)}: <b>{'+' if pnl > 0 else ''}${pnl:,.2f}</b>",
                 "",
@@ -10147,7 +10129,7 @@ def send_final_daily_report(audience, report_date):
             lines.append(f"Estimated net P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>")
         if any(row[6] != "equal_thirds_v1" for row in completed):
             lines.append(f"Legacy gross estimate: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>")
-        lines.append("P/L figures are estimates, not exchange fills; funding/slippage excluded.")
+        lines.append("Target hits and net P/L are separate. P/L figures are estimates, not exchange fills; funding/slippage excluded.")
 
         # Split long final reports into Telegram-safe messages.
         max_message_length = 3500
