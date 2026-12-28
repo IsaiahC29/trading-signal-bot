@@ -10130,13 +10130,13 @@ def send_final_daily_report(audience, report_date):
             f"Losses: <b>{losses}</b>",
             f"Flat: <b>{neutral}</b> | Time exits: <b>{time_exits}</b>",
             f"Target hits: <b>{target_hits}/{len(completed)}</b>",
-            f"Modeled P/L win rate: <b>{win_rate:.1f}%</b>",
+            f"Modeled win rate: <b>{win_rate:.1f}%</b>",
         ])
         if any(row[6] == "equal_thirds_v1" for row in completed):
             lines.append(f"Estimated net P/L: <b>{'+' if net_pnl > 0 else ''}${net_pnl:,.2f}</b>")
         if any(row[6] != "equal_thirds_v1" for row in completed):
             lines.append(f"Legacy gross estimate: <b>{'+' if legacy_pnl > 0 else ''}${legacy_pnl:,.2f}</b>")
-        lines.append("Target hits and net P/L are separate. P/L figures are estimates, not exchange fills; funding/slippage excluded.")
+        lines.append("Modeled results, not exchange fills.")
 
         # Split long final reports into Telegram-safe messages.
         max_message_length = 3500
